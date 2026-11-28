@@ -1,0 +1,51 @@
+#!/bin/bash
+# Shows FrameDrive's page full-screen on the HDMI screen. Started at boot by
+# framedrive-kiosk.service, inside "cage" (a display server that shows exactly
+# one program and nothing else).
+set -u
+
+PORT="${FRAMEDRIVE_PORT:-80}"
+URL="http://127.0.0.1:${PORT}/?tv"
+
+# Draw at 1080p even on a 4K TV: a Pi draws 4K slowly, the TV scales 1080p up
+# cleanly, and the page lays itself out the same at any size.
+for output in $(wlr-randr 2>/dev/null | awk '/^[^ ]/ {print $1}'); do
+  wlr-randr --output "$output" --mode 1920x1080 2>/dev/null || true
+done
+
+# A browser that starts before the page is being served shows an error and
+# stays on it, so wait.
+until (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; do
+  sleep 1
+done
+
+BROWSER="$(command -v chromium || command -v chromium-browser)" || {
+  echo "framedrive-kiosk: chromium is not installed" >&2
+  exit 1
+}
+
+# Low-end device mode keeps the browser within a 1 GB Pi's memory, but on its
+# own it also draws with 4 bits per colour, which bands every smooth part of a
+# picture. --disable-rgba-4444-textures gives full colour back.
+# shellcheck disable=SC2086  # FRAMEDRIVE_KIOSK_FLAGS is a list of extra flags
+exec "$BROWSER" \
+  --kiosk \
+  --ozone-platform=wayland \
+  --user-data-dir="$HOME/chromium" \
+  --no-first-run \
+  --no-default-browser-check \
+  --noerrdialogs \
+  --hide-crash-restore-bubble \
+  --disable-infobars \
+  --disable-features=Translate,MediaRouter \
+  --disable-component-update \
+  --check-for-update-interval=31536000 \
+  --password-store=basic \
+  --disable-pinch \
+  --overscroll-history-navigation=0 \
+  --hide-scrollbars \
+  --enable-low-end-device-mode \
+  --disable-rgba-4444-textures \
+  --disk-cache-size=67108864 \
+  ${FRAMEDRIVE_KIOSK_FLAGS:-} \
+  "$URL"

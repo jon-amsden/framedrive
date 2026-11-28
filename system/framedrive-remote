@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""FrameDrive: lets the TV's own remote drive the page on the TV screen.
+
+The TV passes its remote's buttons down the HDMI cable (HDMI-CEC; Samsung calls
+it Anynet+). cec-client does the talking, including the replies a TV expects
+before it will treat the Pi as a device it can control. This program reads the
+messages cec-client receives and presses the matching key on a virtual
+keyboard, so the page sees arrows, Enter and Escape like from any keyboard.
+
+  framedrive-remote          run (started at boot by framedrive-remote.service)
+  framedrive-remote watch    print what the TV sends without pressing any keys
+"""
+
+import glob
+import re
+import subprocess
+import sys
+import time
+
+OSD_NAME = "FrameDrive"  # the name the TV shows in its list of sources
+RETRY_SECONDS = 10
+
+# "User Control Pressed" (opcode 0x44): the standard remote buttons.
+BUTTONS = {
+    0x00: "KEY_ENTER",  # Select / OK
+    0x01: "KEY_UP",
+    0x02: "KEY_DOWN",
+    0x03: "KEY_LEFT",
+    0x04: "KEY_RIGHT",
+    0x0D: "KEY_ESC",  # Exit
+    0x2B: "KEY_ENTER",  # Enter
+    **{0x20 + digit: f"KEY_{digit}" for digit in range(10)},
+}
+# "Vendor Remote Button Down" (opcode 0x8A): Samsung sends its Return button
+# this way rather than as a standard button.
+VENDOR_BUTTONS = {
+    0x91: "KEY_ESC",  # Samsung: Return
+}
+USER_CONTROL_PRESSED = 0x44
+VENDOR_REMOTE_BUTTON_DOWN = 0x8A
+
+# cec-client prints each message it receives as ">> 04:44:00" (hex bytes:
+# who-to-whom, the opcode, then its parameters).
+RECEIVED = re.compile(r">>\s+((?:[0-9a-f]{2}:)*[0-9a-f]{2})\s*$", re.IGNORECASE)
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def key_for(line):
+    """The key a line of cec-client output asks for, or None."""
+    match = RECEIVED.search(line)
+    if not match:
+        return None
+    message = [int(byte, 16) for byte in match[1].split(":")]
+    if len(message) < 3:
+        return None
+    if message[1] == USER_CONTROL_PRESSED:
+        return BUTTONS.get(message[2])
+    if message[1] == VENDOR_REMOTE_BUTTON_DOWN:
+        return VENDOR_BUTTONS.get(message[2])
+    return None
+
+
+def connected_adapter():
+    """The CEC device of the HDMI port a screen is plugged into, or None.
+
+    A Pi 4 or 5 has two HDMI ports, each with its own CEC device, in the same
+    order: the first port is /dev/cec0.
+    """
+    adapters = sorted(glob.glob("/dev/cec[0-9]*"))
+    if not adapters:
+        return None
+    plugged = []
+    for status in sorted(glob.glob("/sys/class/drm/card*-HDMI-A-*/status")):
+        try:
+            with open(status) as f:
+                if f.read().strip() == "connected":
+                    plugged.append(int(status.split("-HDMI-A-")[1].split("/")[0]) - 1)
+        except (OSError, ValueError):
+            pass
+    if not plugged:
+        return None
+    return adapters[plugged[0]] if plugged[0] < len(adapters) else adapters[0]
+
+
+class Keyboard:
+    def __init__(self):
+        from evdev import UInput, ecodes
+
+        self.ecodes = ecodes
+        names = sorted(set(BUTTONS.values()) | set(VENDOR_BUTTONS.values()))
+        self.device = UInput(
+            {ecodes.EV_KEY: [ecodes.ecodes[name] for name in names]}, name="FrameDrive remote"
+        )
+        self.last = ("", 0.0)
+
+    def press(self, name):
+        # Some TVs send Back both ways at once; one press must stay one press.
+        now = time.monotonic()
+        if name == "KEY_ESC" and self.last[0] == name and now - self.last[1] < 0.3:
+            return
+        self.last = (name, now)
+        code = self.ecodes.ecodes[name]
+        self.device.write(self.ecodes.EV_KEY, code, 1)
+        self.device.syn()
+        self.device.write(self.ecodes.EV_KEY, code, 0)
+        self.device.syn()
+
+
+class Printer:
+    def press(self, name):
+        print(f"  -> {name}", flush=True)
+
+
+def listen(adapter, keyboard, echo):
+    """Run cec-client on one adapter until it stops."""
+    # -t p: announce the Pi as a playback device, like a Blu-ray player.
+    # -d 8: print the messages themselves and nothing else.
+    # Its input is held open and silent: with no input at all it would quit.
+    client = subprocess.Popen(
+        ["cec-client", "-t", "p", "-o", OSD_NAME, "-d", "8", adapter],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        for line in client.stdout:
+            if echo:
+                print(line.rstrip(), flush=True)
+            name = key_for(line)
+            if name:
+                keyboard.press(name)
+    finally:
+        client.kill()
+        client.wait()
+    return client.returncode
+
+
+def main():
+    watch = sys.argv[1:] == ["watch"]
+    if sys.argv[1:] and not watch:
+        print(__doc__, file=sys.stderr)
+        return 2
+    keyboard = Printer() if watch else Keyboard()
+    waiting = False
+    while True:
+        adapter = connected_adapter()
+        if adapter is None:
+            if not waiting:
+                log("no screen on HDMI (or this Pi has no HDMI-CEC); waiting for one")
+            waiting = True
+        else:
+            waiting = False
+            log(f"listening for the TV remote on {adapter}")
+            code = listen(adapter, keyboard, watch)
+            log(f"cec-client stopped ({code}); starting it again shortly")
+        time.sleep(RETRY_SECONDS)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

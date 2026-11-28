@@ -35,15 +35,20 @@ esac
 
 # --- Packages ----------------------------------------------------------------
 PACKAGES=(python3-flask python3-pil python3-waitress rsync dosfstools fdisk)
+export DEBIAN_FRONTEND=noninteractive
+# Wait rather than fail if the system is busy with its own package work (common
+# in the first minutes after a fresh install boots).
+APT=(apt-get -q -o DPkg::Lock::Timeout=600)
+APT_UPDATED=0
+apt_update() {
+  [[ $APT_UPDATED -eq 1 ]] || "${APT[@]}" update
+  APT_UPDATED=1
+}
 if dpkg -s "${PACKAGES[@]}" >/dev/null 2>&1; then
   say "Packages already installed"   # keeps code updates (deploy.sh) quick
 else
   say "Installing packages"
-  export DEBIAN_FRONTEND=noninteractive
-  # Wait rather than fail if the system is busy with its own package work (common
-  # in the first minutes after a fresh install boots).
-  APT=(apt-get -q -o DPkg::Lock::Timeout=600)
-  "${APT[@]}" update
+  apt_update
   "${APT[@]}" install -y "${PACKAGES[@]}"
   if ! "${APT[@]}" install -y python3-pillow-heif 2>/dev/null; then
     echo "Note: HEIC support isn't packaged for this OS release. JPEG/PNG/WebP still work,"
@@ -60,10 +65,25 @@ install -d -o framedrive -g framedrive -m 755 \
   /var/lib/framedrive /var/lib/framedrive/photos /var/lib/framedrive/thumbs /var/lib/framedrive/tmp
 install -d -o root -g root -m 755 /var/lib/framedrive-usb
 
+# Note which of the TV-screen pieces are about to change, so that only those
+# are restarted at the end: restarting the browser blanks the TV for a moment.
+differs() { ! cmp -s "$1" "$2"; }
+KIOSK_CHANGED=0
+REMOTE_CHANGED=0
+if differs "$SRC/system/framedrive-kiosk" /usr/local/bin/framedrive-kiosk ||
+   differs "$SRC/system/framedrive-kiosk.service" /etc/systemd/system/framedrive-kiosk.service; then
+  KIOSK_CHANGED=1
+fi
+if differs "$SRC/system/framedrive-remote" /usr/local/sbin/framedrive-remote ||
+   differs "$SRC/system/framedrive-remote.service" /etc/systemd/system/framedrive-remote.service; then
+  REMOTE_CHANGED=1
+fi
+
 install -d -m 755 /opt/framedrive /opt/framedrive/static
 install -m 644 "$SRC"/app/*.py /opt/framedrive/
 install -m 644 "$SRC"/app/static/* /opt/framedrive/static/
-install -m 755 "$SRC/system/framedrive-usb" /usr/local/sbin/framedrive-usb
+install -m 755 "$SRC/system/framedrive-usb" "$SRC/system/framedrive-remote" /usr/local/sbin/
+install -m 755 "$SRC/system/framedrive-kiosk" /usr/local/bin/framedrive-kiosk
 install -m 644 "$SRC"/system/*.service "$SRC"/system/*.path /etc/systemd/system/
 
 # --- Settings ----------------------------------------------------------------
@@ -86,7 +106,7 @@ if [[ ! -f /etc/framedrive.conf ]]; then
 FRAMEDRIVE_IMAGE_SIZE_MB=$size_mb
 
 # The TV panel's resolution. Every photo is cropped and resampled to exactly
-# this size so the TV never adds a matte. Use 2160x3840 for a portrait-mounted TV.
+# this size, so it fills the screen without a mat. Use 2160x3840 for a portrait-mounted TV.
 FRAMEDRIVE_DISPLAY=3840x2160
 
 # Port for the web page.
@@ -98,6 +118,86 @@ EOF
   chown root:framedrive /etc/framedrive.conf
   chmod 640 /etc/framedrive.conf
   echo "Drive size set to ${size_mb} MB (/etc/framedrive.conf)"
+fi
+
+# --- The page on the TV screen (HDMI) ----------------------------------------
+if ! grep -q '^FRAMEDRIVE_SCREEN=' /etc/framedrive.conf; then
+  # The full-screen browser wants about 1 GB of memory, so it is on by default
+  # only on a Pi that has it (a Pi Zero does not).
+  mem_mb=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 ))
+  screen=on
+  (( mem_mb < 700 )) && screen=off
+  cat >>/etc/framedrive.conf <<EOF
+
+# Show the page on the TV screen over HDMI, driven by the TV's own remote: on or off.
+# After changing this, run the installer again:  sudo ./install.sh
+FRAMEDRIVE_SCREEN=$screen
+EOF
+  echo "TV screen (HDMI) set to: $screen (/etc/framedrive.conf)"
+fi
+SCREEN="$(sed -n 's/^FRAMEDRIVE_SCREEN=//p' /etc/framedrive.conf | tail -n 1)"
+
+# --- Saving the new photos on the TV by itself -------------------------------
+# Off unless someone turns it on: it replays button presses recorded on one TV.
+if ! grep -q '^FRAMEDRIVE_AUTO_IMPORT=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# After a push, press the TV's buttons to save the new photos into Art Mode: on or off.
+# The Pi is then a USB keyboard to the TV as well as a drive. The presses were recorded
+# on one Samsung Frame; read "Saving the new photos automatically" in the README first.
+FRAMEDRIVE_AUTO_IMPORT=off
+EOF
+fi
+if ! grep -q '^FRAMEDRIVE_TV_ADDRESS=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# Optional, with FRAMEDRIVE_AUTO_IMPORT=on: the TV's address on your network (for
+# example 192.168.1.50). The Pi then asks the TV what it saved rather than assuming,
+# and turns the mat off on the new photos. Empty = the Pi never contacts the TV.
+FRAMEDRIVE_TV_ADDRESS=
+EOF
+fi
+
+# cage shows one program full-screen; chromium is that program; cec-utils and
+# python3-evdev turn the TV remote's buttons into key presses.
+SCREEN_PACKAGES=(cage wlr-randr cec-utils python3-evdev fonts-inter)
+have_browser() { command -v chromium >/dev/null || command -v chromium-browser >/dev/null; }
+install_screen_packages() {
+  apt_update || return 1
+  "${APT[@]}" install -y --no-install-recommends "${SCREEN_PACKAGES[@]}" || return 1
+  have_browser ||
+    "${APT[@]}" install -y --no-install-recommends chromium ||
+    "${APT[@]}" install -y --no-install-recommends chromium-browser
+}
+if [[ "$SCREEN" == on ]]; then
+  if dpkg -s "${SCREEN_PACKAGES[@]}" >/dev/null 2>&1 && have_browser; then
+    say "TV screen: packages already installed"
+  else
+    free_mb="$(df -Pm /usr | awk 'NR==2 {print $4}')"
+    if (( free_mb < 1500 )); then
+      echo "Not enough free space on the SD card for the browser that shows the page on the"
+      echo "TV screen (${free_mb} MB free; it needs about 1500 MB). Leaving the TV screen off;"
+      echo "everything else is unaffected."
+      SCREEN=skipped
+    else
+      say "TV screen: installing a browser (a large download; allow several minutes)"
+      # A failure here must not stop the rest of FrameDrive from being set up.
+      if ! install_screen_packages; then
+        echo "WARNING: could not install the packages for the TV screen. Everything else"
+        echo "is unaffected; run the installer again to retry."
+        SCREEN=skipped
+      fi
+    fi
+  fi
+fi
+if [[ "$SCREEN" == on ]]; then
+  # The browser runs as its own user, with no rights beyond showing the page.
+  if ! id framedrive-kiosk &>/dev/null; then
+    useradd --system --create-home --home-dir /var/lib/framedrive-kiosk \
+      --shell /usr/sbin/nologin framedrive-kiosk
+  fi
+  install -m 644 "$SRC/system/framedrive-kiosk.pam" /etc/pam.d/framedrive-kiosk
+  echo uinput >/etc/modules-load.d/framedrive-remote.conf
 fi
 
 # --- USB gadget mode ---------------------------------------------------------
@@ -137,11 +237,29 @@ if [[ $GADGET -eq 1 && $REBOOT -eq 0 ]] && ! systemctl is-active --quiet framedr
   systemctl start framedrive-usb.service || echo "USB drive did not start; see: journalctl -u framedrive-usb"
 fi
 
+# The TV screen. A running browser is left alone unless its own files changed:
+# the page reloads itself when the web page's code is updated.
+if [[ "$SCREEN" == on ]]; then
+  systemctl enable framedrive-remote.service framedrive-kiosk.service >/dev/null
+  if [[ $REMOTE_CHANGED -eq 1 ]] || ! systemctl is-active --quiet framedrive-remote.service; then
+    systemctl restart framedrive-remote.service
+  fi
+  if [[ $KIOSK_CHANGED -eq 1 ]] || ! systemctl is-active --quiet framedrive-kiosk.service; then
+    systemctl restart --no-block framedrive-kiosk.service
+  fi
+else
+  systemctl disable --now framedrive-kiosk.service framedrive-remote.service >/dev/null 2>&1 || true
+fi
+
 PORT="$(sed -n 's/^FRAMEDRIVE_PORT=//p' /etc/framedrive.conf)"
 SUFFIX=""; [[ "${PORT:-80}" != 80 ]] && SUFFIX=":$PORT"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 say "Done"
 echo "Web page:  http://$(hostname).local$SUFFIX   or   http://${IP:-<pi address>}$SUFFIX"
+if [[ "$SCREEN" == on ]]; then
+  echo "TV screen: connect the Pi's HDMI port to the TV and choose it as the source."
+  echo "           The TV's remote moves the highlight (HDMI-CEC / Anynet+ must be on)."
+fi
 if [[ $REBOOT -eq 1 ]]; then
   echo "USB drive mode needs one reboot to switch on:  sudo reboot"
 fi

@@ -14,10 +14,12 @@ read -r -a SSH <<<"${FRAMEDRIVE_SSH:-ssh}"   # override to connect some other wa
 
 # The files that end up installed, in a fixed order, for the check at the end.
 fingerprint_files=(app/framedrive_web.py app/sources.py app/static/app.js
-                   app/static/index.html app/static/style.css system/framedrive-usb)
+                   app/static/index.html app/static/style.css system/framedrive-usb
+                   system/framedrive-remote system/framedrive-kiosk)
 local_print="$(cat "${fingerprint_files[@]}" | shasum -a 256 | cut -c1-12)"
 
 echo "Pushing to $TARGET ..."
+echo "(The first push that adds the TV screen downloads a browser onto the Pi: allow several minutes.)"
 if ! output="$(
   COPYFILE_DISABLE=1 tar -czf - --exclude '__pycache__' --exclude '.DS_Store' install.sh app system card |
     "${SSH[@]}" "$TARGET" '
@@ -27,7 +29,7 @@ if ! output="$(
       rm -rf ~/framedrive && mv ~/framedrive.new ~/framedrive
       sudo bash ~/framedrive/install.sh
       cd /opt/framedrive
-      echo "FINGERPRINT $(cat framedrive_web.py sources.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-usb | sha256sum | cut -c1-12)"
+      echo "FINGERPRINT $(cat framedrive_web.py sources.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-usb /usr/local/sbin/framedrive-remote /usr/local/bin/framedrive-kiosk | sha256sum | cut -c1-12)"
       echo "WEB $(systemctl is-active framedrive-web)"
     '
 )"; then

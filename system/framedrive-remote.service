@@ -1,0 +1,19 @@
+[Unit]
+Description=FrameDrive: let the TV remote drive the page on the TV screen (HDMI-CEC)
+After=systemd-modules-load.service
+StartLimitIntervalSec=0
+
+[Service]
+# Root, because creating a virtual keyboard (/dev/uinput) needs it.
+ExecStartPre=-/sbin/modprobe uinput
+ExecStart=/usr/local/sbin/framedrive-remote
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+
+[Install]
+WantedBy=multi-user.target

@@ -43,6 +43,10 @@ DOWNLOAD_HOSTS = {
     "archive.org",
     "images-assets.nasa.gov",
     "www.nasa.gov",
+    "iiif.micr.io",  # the Rijksmuseum's image server
+    "cdn.esahubble.org",
+    "cdn.esawebb.org",
+    "cdn.eso.org",
 }
 DOWNLOAD_HOST_SUFFIXES = (".archive.org",)  # archive.org redirects to storage nodes
 
@@ -218,11 +222,20 @@ def commons_search(query, page, sort="relevance"):
     return items, "continue" in data
 
 
-def commons_featured(page):
-    """Pictures the Commons community has voted its best, newest first."""
-    return commons_search(
-        'incategory:"Featured pictures on Wikimedia Commons"', page, sort="create_timestamp_desc"
-    )
+def commons_category(*names):
+    """A feed of the pictures in any of these Commons categories, newest first."""
+    def feed(page):
+        return commons_search(
+            f'incategory:"{"|".join(names)}"', page, sort="create_timestamp_desc"
+        )
+    return feed
+
+
+def commons_potd(page):
+    """Pictures of the day. Commons files them by year, and a new year starts empty."""
+    year = time.gmtime().tm_year
+    recent = commons_category(f"Pictures of the day ({year})", f"Pictures of the day ({year - 1})")
+    return recent(page)
 
 
 def commons_resolve(item_id):
@@ -566,6 +579,276 @@ def nasa_resolve(item_id):
     }
 
 
+# --- Rijksmuseum -------------------------------------------------------------
+
+RIJKS_SEARCH = "https://data.rijksmuseum.nl/search/collection"
+RIJKS_OBJECT = "https://id.rijksmuseum.nl"
+RIJKS_IMAGE = re.compile(r"^https://iiif\.micr\.io/[A-Za-z0-9]{3,12}$")
+RIJKS_MAX_PIXELS = 20_250_000  # the most their image server hands out in one piece
+ENGLISH = "http://vocab.getty.edu/aat/300388277"
+
+
+def several(value):
+    """A field of a museum record as a list of entries: the records hold one
+    entry bare and several as a list."""
+    return [entry for entry in (value if isinstance(value, list) else [value])
+            if isinstance(entry, dict)]
+
+
+def in_english(entries):
+    """The English text among a record's translations, or failing that the first."""
+    entries = [entry for entry in several(entries) if entry.get("content")]
+    english = [
+        entry for entry in entries
+        if any(language.get("id") == ENGLISH for language in several(entry.get("language")))
+    ]
+    return str((english or entries or [{}])[0].get("content", ""))
+
+
+def rijks_summary(raw):
+    """The few facts FrameDrive needs from a museum record, which runs to 50-150 kB."""
+    record = json.loads(raw)
+    record = record if isinstance(record, dict) else {}
+    image = licence = page = ""
+    for about in several(record.get("subject_of")):
+        for carrier in several(about.get("digitally_carried_by")):
+            for point in several(carrier.get("access_point")):
+                address = str(point.get("id", ""))
+                if RIJKS_IMAGE.match(address.split("/full/")[0]):
+                    image = address.split("/full/")[0]
+                    terms = several(carrier.get("referred_to_by")) or [{}]
+                    licence = str(terms[0].get("_label", ""))
+                elif address.startswith("https://www.rijksmuseum.nl/"):
+                    page = address
+    made = (several(record.get("produced_by")) or [{}])[0]
+    makers = several(made.get("referred_to_by")) or [
+        note for part in several(made.get("part")) for note in several(part.get("referred_to_by"))
+    ]
+    # "painter: Jan Mijtens (signed by artist)" -> "Jan Mijtens"
+    maker = re.sub(r"^[a-z ]+:\s*|\s*\([^)]*\)\s*$", "", in_english(makers))
+    names = [name for name in several(record.get("identified_by")) if name.get("type") == "Name"]
+    when = (several(made.get("timespan")) or [{}])[0]
+    return {
+        "image": image, "license": licence, "page": page, "creator": maker,
+        "title": in_english(names), "date": in_english(when.get("identified_by")),
+    }
+
+
+def rijks_object(object_id):
+    """A work's summary with the size of the picture on offer, or None without one."""
+    try:
+        work = get_json(f"{RIJKS_OBJECT}/{object_id}", parse=rijks_summary)
+        if not work["image"]:
+            return None
+        size = get_json(f"{work['image']}/info.json")
+    except SourceError:
+        return None
+    width, height = size.get("width") or 0, size.get("height") or 0
+    limit = size.get("maxArea") or RIJKS_MAX_PIXELS
+    if width * height > limit:
+        scale = (limit / (width * height)) ** 0.5
+        width, height = int(width * scale), int(height * scale)
+    return {**work, "width": width, "height": height}
+
+
+def rijks_ids(params, upto):
+    """The first `upto` work ids matching a search, and how many match in all.
+
+    Results come a hundred at a time, each page naming the next one.
+    """
+    url, ids, total = f"{RIJKS_SEARCH}?{urllib.parse.urlencode(params)}", [], 0
+    while url and len(ids) < upto:
+        data = get_json(url)
+        total = (data.get("partOf") or {}).get("totalItems") or 0
+        ids += [entry["id"].rsplit("/", 1)[-1] for entry in data.get("orderedItems") or []]
+        url = (data.get("next") or {}).get("id", "")
+        if not url.startswith(RIJKS_SEARCH):
+            break
+    return ids, total
+
+
+def rijks_page(searches, page):
+    """One gallery page from several searches laid end to end."""
+    start, end = (page - 1) * PAGE_SIZE, page * PAGE_SIZE
+    ids, total = [], 0
+    for params in searches:
+        if total > end:
+            break  # the page is full, and there is known to be more
+        found, count = rijks_ids({**params, "imageAvailable": "true"}, max(end - total, 1))
+        ids += [None] * (total - len(ids)) + found
+        total += count
+    chosen = list(dict.fromkeys(i for i in ids[start:end] if i and ID_PATTERNS["rijks"].match(i)))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        works = list(pool.map(rijks_object, chosen))
+    items = [
+        item(
+            "rijks", object_id, work["title"], creator=work["creator"], date=work["date"],
+            thumb=f"{work['image']}/full/400,/0/default.jpg",
+            preview=f"{work['image']}/full/1280,/0/default.jpg",
+            width=work["width"], height=work["height"],
+            license=work["license"], page=work["page"],
+        )
+        for object_id, work in zip(chosen, works) if work
+    ]
+    return items, end < total
+
+
+def rijks_search(query, page):
+    # There is no search across everything, so look for the words as an
+    # artist's name first and then in titles.
+    return rijks_page([{"creator": query}, {"title": query}], page)
+
+
+def rijks_paintings(page):
+    return rijks_page([{"type": "painting"}], page)
+
+
+def rijks_resolve(item_id):
+    work = rijks_object(item_id)
+    if not work:
+        raise SourceError("The Rijksmuseum does not offer a download for that work")
+    return {
+        "url": f"{work['image']}/full/max/0/default.jpg",
+        "title": work["title"], "creator": work["creator"],
+    }
+
+
+# --- Hubble, Webb and the European Southern Observatory ------------------------
+
+# The three archives run the same software, which has no search API: each page
+# of results carries its pictures as a list inside a script.
+TELESCOPES = {
+    "hubble": {
+        "site": "https://esahubble.org/images", "paging": "page",
+        "files": "https://cdn.esahubble.org/archives/images", "credit": "ESA/Hubble",
+    },
+    "webb": {
+        "site": "https://esawebb.org/images", "paging": "page",
+        "files": "https://cdn.esawebb.org/archives/images", "credit": "ESA/Webb",
+    },
+    "eso": {
+        "site": "https://www.eso.org/public/images", "paging": "list",
+        "files": "https://cdn.eso.org/images", "credit": "ESO",
+    },
+}
+TELESCOPE_ENTRY = re.compile(
+    r"\{\s*id: '([^']*)',\s*title: '([^']*)',\s*width: (\d+),\s*height: (\d+),"
+)
+TELESCOPE_SLIDE = re.compile(r'/wallpaper2/([\w-]+)\.jpg"[^>]*?\salt="([^"]*)"')
+# Their full-size JPEGs go up to several hundred megabytes. Past this many
+# pixels, take the 4000-pixel-wide copy instead.
+TELESCOPE_FULL_PIXELS = 60_000_000
+TELESCOPE_SMALLER_WIDTH = 4000
+TELESCOPE_MIN_EDGE = 1600
+
+
+def js_text(value):
+    """Undo the \\uXXXX escapes of a string written into a script."""
+    return re.sub(r"\\u([0-9A-Fa-f]{4})", lambda found: chr(int(found.group(1), 16)), value)
+
+
+def telescope_size(width, height):
+    """(take_full_size, width, height) of the copy FrameDrive downloads."""
+    if not width or not height:
+        return False, 0, 0
+    if width * height <= TELESCOPE_FULL_PIXELS or width <= TELESCOPE_SMALLER_WIDTH:
+        return True, width, height
+    return False, TELESCOPE_SMALLER_WIDTH, round(height * TELESCOPE_SMALLER_WIDTH / width)
+
+
+def telescope_item(source, image_id, title, width=0, height=0):
+    width, height = int(width), int(height)
+    if not ID_PATTERNS[source].match(image_id) or 0 < max(width, height) < TELESCOPE_MIN_EDGE:
+        return None  # too small to look good on a 4K panel
+    scope = TELESCOPES[source]
+    _, width, height = telescope_size(width, height)
+    return item(
+        source, image_id, title, creator=scope["credit"],
+        thumb=f"{scope['files']}/thumb300y/{image_id}.jpg",
+        preview=f"{scope['files']}/screen/{image_id}.jpg",
+        width=width, height=height, license="CC BY 4.0",
+        page=f"{scope['site']}/{image_id}/",
+    )
+
+
+def telescope_listing(raw):
+    """(pictures, more) from a page of results."""
+    text = raw.decode()
+    shown = re.search(r"Showing \d+ to (\d+) of (\d+)", text)
+    more = bool(shown) and int(shown.group(1)) < int(shown.group(2))
+    return TELESCOPE_ENTRY.findall(text), more
+
+
+def telescope_page(source, path, page, query=None):
+    """One page (of fifty) from a search or a category of an archive."""
+    scope = TELESCOPES[source]
+    entries, more = get_json(
+        f"{scope['site']}/{path}{scope['paging']}/{page}/",
+        {"search": query} if query else None, parse=telescope_listing,
+    )
+    items = [
+        telescope_item(source, image_id, js_text(title), width, height)
+        for image_id, title, width, height in entries
+    ]
+    return [found for found in items if found], more
+
+
+def telescope_category(source, name):
+    return lambda page: telescope_page(source, f"archive/category/{name}/", page)
+
+
+def telescope_top100(source):
+    """The hundred pictures each archive's visitors rate highest, all on one page."""
+    def feed(page):
+        found = get_json(
+            f"{TELESCOPES[source]['site']}/archive/top100/",
+            # Each picture appears twice, so collect them by id.
+            parse=lambda raw: dict(TELESCOPE_SLIDE.findall(raw.decode())),
+        )
+        items = [telescope_item(source, image_id, title) for image_id, title in found.items()]
+        items = [entry for entry in items if entry]
+        start = (page - 1) * PAGE_SIZE
+        return items[start:start + PAGE_SIZE], start + PAGE_SIZE < len(items)
+    return feed
+
+
+def telescope_details(raw):
+    """(title, width, height) from a picture's own page."""
+    text = raw.decode()
+    title = re.search(r'<meta property="og:title" content="([^"]*)"', text)
+    size = re.search(r"Size:</td>\s*<td>(\d+) x (\d+) px", text)
+    width, height = map(int, size.groups()) if size else (0, 0)
+    return clean(title.group(1)) if title else "", width, height
+
+
+def telescope_resolve(source):
+    def resolve(item_id):
+        scope = TELESCOPES[source]
+        title, width, height = get_json(f"{scope['site']}/{item_id}/", parse=telescope_details)
+        full, _, _ = telescope_size(width, height)
+        copies = [f"{scope['files']}/{name}/{item_id}.jpg" for name in ("large", "publicationjpg")]
+        if not full:
+            copies.reverse()  # older pictures have only the full-size copy
+        return {
+            "url": copies[0], "fallback": copies[1],
+            "title": title or item_id, "creator": scope["credit"],
+        }
+    return resolve
+
+
+def telescope(source, name, note):
+    return {
+        "name": name, "note": note,
+        "search": lambda query, page: telescope_page(source, "", page, query),
+        "resolve": telescope_resolve(source),
+        "feeds": {
+            "top100": ("Top 100", telescope_top100(source)),
+            "nebulae": ("Nebulae", telescope_category(source, "nebulae")),
+            "galaxies": ("Galaxies", telescope_category(source, "galaxies")),
+        },
+    }
+
+
 # --- Registry ----------------------------------------------------------------
 
 SOURCES = {
@@ -573,7 +856,17 @@ SOURCES = {
         "name": "Wikimedia Commons",
         "note": "The pictures behind Wikipedia: paintings, photographs, maps, space.",
         "search": commons_search, "resolve": commons_resolve,
-        "feeds": {"featured": ("Featured pictures", commons_featured)},
+        "feeds": {
+            "featured": (
+                "Featured pictures", commons_category("Featured pictures on Wikimedia Commons"),
+            ),
+            "widescreen": (
+                "Widescreen backgrounds",
+                commons_category("Commons featured widescreen desktop backgrounds"),
+            ),
+            "potd": ("Picture of the day", commons_potd),
+            "landscapes": ("Landscapes", commons_category("Featured pictures of landscapes")),
+        },
     },
     "nasa": {
         "name": "NASA",
@@ -584,6 +877,22 @@ SOURCES = {
             "popular": ("Most popular", nasa_listing("popular")),
             "recent": ("Newest", nasa_listing("recent")),
         },
+    },
+    "hubble": telescope(
+        "hubble", "Hubble", "The Hubble Space Telescope's pictures, from ESA's archive.",
+    ),
+    "webb": telescope(
+        "webb", "Webb", "The James Webb Space Telescope's pictures, from ESA's archive.",
+    ),
+    "eso": telescope(
+        "eso", "ESO",
+        "The European Southern Observatory: deep sky, and its telescopes under Chilean skies.",
+    ),
+    "rijks": {
+        "name": "Rijksmuseum",
+        "note": "Dutch masters and much else. Searches artists' names, then titles.",
+        "search": rijks_search, "resolve": rijks_resolve,
+        "feeds": {"paintings": ("Paintings", rijks_paintings)},
     },
     "aic": {
         "name": "Art Institute of Chicago",
@@ -612,6 +921,10 @@ NASA_LIBRARY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,149}$")
 ID_PATTERNS = {
     "commons": re.compile(r"^\d{1,12}$"),
     "nasa": re.compile(r"^(iotd:)?[A-Za-z0-9][A-Za-z0-9._~-]{0,149}$"),
+    "hubble": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"),
+    "webb": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"),
+    "eso": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"),
+    "rijks": re.compile(r"^\d{1,12}$"),
     "aic": re.compile(r"^\d{1,12}$"),
     "met": re.compile(r"^\d{1,12}$"),
     "cleveland": re.compile(r"^\d{1,12}$"),

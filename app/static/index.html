@@ -1,43 +1,39 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-v="{{v}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FrameDrive</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v={{v}}">
+  <!-- The copy on the TV screen is opened with ?tv; set that up before first paint. -->
+  <script>if (new URLSearchParams(location.search).has("tv")) document.documentElement.dataset.tv = "";</script>
 </head>
 <body>
-  <header>
-    <h1>FrameDrive</h1>
-    <div class="meta">
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>FrameDrive</div>
+    <nav class="tabs" role="tablist">
+      <button id="tab-library" role="tab" aria-controls="view-library" aria-selected="true">My photos</button>
+      <button id="tab-explore" role="tab" aria-controls="view-explore" aria-selected="false">Explore</button>
+      <button id="tab-settings" role="tab" aria-controls="view-settings" aria-selected="false">Settings</button>
+    </nav>
+    <div class="status">
       <span id="tv" class="pill">…</span>
-      <span id="usage" class="usage"></span>
+      <button id="push" class="primary" hidden>Push to TV</button>
     </div>
   </header>
 
   <section id="banner" class="banner" hidden>
     <span id="banner-text"></span>
-    <button id="push" class="primary" hidden>Push to TV</button>
+    <button id="banner-done" hidden>Got it</button>
   </section>
 
-  <nav class="tabs" role="tablist">
-    <button id="tab-library" role="tab" aria-controls="view-library" aria-selected="true">My photos</button>
-    <button id="tab-explore" role="tab" aria-controls="view-explore" aria-selected="false">Explore</button>
-  </nav>
-
-  <div id="view-library" role="tabpanel" aria-labelledby="tab-library">
+  <main id="view-library" role="tabpanel" aria-labelledby="tab-library">
     <section class="toolbar">
-      <label class="button primary">
+      <label class="button primary pointer-only">
         Add photos
-        <input id="files" type="file" accept="image/*" multiple hidden>
+        <input id="files" class="visually-hidden" type="file" accept="image/*" multiple>
       </label>
-      <label class="check">
-        New pictures:
-        <select id="framing">
-          <option value="fill">Fill the screen (crop the edges)</option>
-          <option value="fit">Show the whole picture (bars at the sides)</option>
-        </select>
-      </label>
+      <span id="usage" class="usage"></span>
       <span class="spacer"></span>
       <span id="selection" hidden>
         <span id="selected-count"></span>
@@ -51,38 +47,31 @@
       <ul id="upload-errors"></ul>
     </section>
 
-    <main>
-      <p id="empty" class="empty" hidden>No photos yet. Drop some here, use <b>Add photos</b>, or find some in <b>Explore</b>.</p>
-      <p id="grid-hint" class="note grid-hint" hidden>Each photo is exactly the size of the TV screen, so the TV adds no matte. Click one to change how it is cropped.</p>
-      <div id="grid" class="grid"></div>
-    </main>
+    <div id="empty" class="empty" hidden>
+      <p class="pointer-only">No photos yet. Drop some here, use <b>Add photos</b>, or find some in <b>Explore</b>.</p>
+      <p class="tv-only">No photos yet. Find some in <b>Explore</b>, or add your own from a phone or computer<span class="address-clause"></span>.</p>
+    </div>
+    <p id="grid-hint" class="note grid-hint" hidden>
+      Each photo is exactly the size of the TV screen, so it needs no mat.
+      <span class="pointer-only">Click one to change how it is cropped.</span>
+      <span class="tv-only">Choose one to change how it is cropped.</span>
+    </p>
+    <div id="grid" class="grid"></div>
+  </main>
 
-    <details class="help">
-      <summary>Getting the photos into Art Mode on the TV</summary>
-      <ol>
-        <li>Press <b>Push to TV</b> above. The TV sees the USB drive unplug and plug back in.</li>
-        <li>On the TV, switch to Art Mode and open <b>My Collection</b> (called <b>My Photos</b> on some models).</li>
-        <li>Choose the USB drive, select <b>Save</b>, pick the new photos, and confirm.</li>
-      </ol>
-      <p>The TV copies the photos into its own memory, so they stay in Art Mode even while this drive is updating.
-         Photos you delete here leave the drive, but must be removed from the TV's memory with the remote.</p>
-    </details>
-  </div>
-
-  <div id="view-explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+  <main id="view-explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+    <div id="sources" class="chips" role="radiogroup" aria-label="Collection"></div>
+    <div id="feeds-row" class="feeds" hidden>
+      <span class="note">Browse</span>
+      <div id="feeds" class="chips" role="radiogroup" aria-label="Feed to browse"></div>
+    </div>
     <form id="search-form" class="search">
       <input id="q" type="search" placeholder="Search for an artist, a place, a subject" autocomplete="off" aria-label="Search">
       <button class="primary">Search</button>
+      <button id="landscape" type="button" class="toggle" role="switch" aria-checked="false">Landscape only</button>
     </form>
-    <div id="sources" class="chips" role="radiogroup" aria-label="Collection to search"></div>
-    <div id="feeds-row" class="feeds" hidden>
-      <span class="note">Browse:</span>
-      <div id="feeds" class="chips" role="radiogroup" aria-label="Feed to browse"></div>
-    </div>
-    <div class="explore-options">
-      <span id="source-note" class="note"></span>
-      <label class="check"><input id="landscape" type="checkbox"> Landscape only</label>
-    </div>
+    <div id="keys" class="keys" hidden></div>
+    <p id="source-note" class="note"></p>
     <div id="suggestions" class="suggestions">
       <p class="note">Try one of these:</p>
       <div id="suggestion-chips" class="chips"></div>
@@ -90,42 +79,105 @@
     <p id="explore-message" class="empty" hidden></p>
     <div id="results" class="results"></div>
     <div class="more"><button id="more" hidden>More results</button></div>
-  </div>
+  </main>
 
-  <footer class="power">
-    <span class="note">This Pi:</span>
-    <button id="restart" type="button">Restart</button>
-    <button id="shutdown" type="button">Shut down</button>
-    <p id="power-note" class="note" role="status"></p>
-  </footer>
+  <main id="view-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <section class="card">
+      <h2>New pictures</h2>
+      <p class="note">How a picture is fitted to the screen when you add it. You can change any picture afterwards.</p>
+      <div id="framing" class="choice" role="radiogroup" aria-label="How new pictures are fitted">
+        <button type="button" role="radio" data-value="fill" aria-checked="true">
+          <b>Fill the screen</b><span>Crops the edges</span>
+        </button>
+        <button type="button" role="radio" data-value="fit" aria-checked="false">
+          <b>Show the whole picture</b><span>Bars at the sides</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Getting the photos into Art Mode</h2>
+      <div id="import-manual">
+        <ol>
+          <li>Press <b>Push to TV</b>. The TV sees the USB drive unplug and plug back in, and shows what is on it.</li>
+          <li>Open the folder <b>New photos</b>. It holds only the photos added by this push.</li>
+          <li>Set <b>Filter By</b> to <b>Photos</b>, choose <b>Options</b>, then <b>Send to Art Mode</b>.</li>
+          <li>Choose <b>Select All</b>, then <b>Send</b>.</li>
+        </ol>
+        <p class="note">The TV cannot tell which photos it has already saved, so save only from <b>New photos</b>.
+          Photos from earlier pushes are in the <b>Pushed …</b> folders, in case you need one again.
+          The TV keeps its own copies: photos you delete here must also be removed on the TV with the remote.</p>
+      </div>
+      <div id="import-auto" hidden>
+        <ol>
+          <li>Press <b>Push to TV</b>. The TV switches to its USB drive screen.</li>
+          <li>Leave the remote alone for about a minute. The Pi presses the TV's buttons to save the new photos
+            into Art Mode, then puts the TV back where it was.</li>
+        </ol>
+        <p class="note">The Pi cannot see the TV's screen. If photos do not arrive in <b>My Photos</b> on the TV,
+          save them by hand: on the TV's USB screen, open the folder <b>New photos</b>, set <b>Filter By</b> to <b>Photos</b>,
+          choose <b>Options</b>, <b>Send to Art Mode</b>, <b>Select All</b>, then <b>Send</b>.
+          The TV keeps its own copies: photos you delete here must also be removed on the TV with the remote.</p>
+      </div>
+    </section>
+
+    <section class="card" id="address-card" hidden>
+      <h2>From a phone or computer</h2>
+      <p class="note">On the same Wi-Fi, open this address in a browser to add your own photos:</p>
+      <p id="address" class="address"></p>
+    </section>
+
+    <section class="card">
+      <h2>This Pi</h2>
+      <p class="note">Shut down before unplugging the Pi; cutting its power while it is running can damage the SD card.</p>
+      <div class="row">
+        <button id="restart" type="button">Restart</button>
+        <button id="shutdown" type="button">Shut down</button>
+      </div>
+      <p id="power-note" class="note" role="status"></p>
+    </section>
+  </main>
 
   <dialog id="viewer" aria-labelledby="viewer-title">
     <div class="stage-wrap">
       <div id="stage" class="stage" tabindex="0" role="application"
-           aria-label="What the TV will show. Drag or use the arrow keys to move the picture; scroll, pinch or press plus and minus to zoom.">
+           aria-label="What the TV will show. Press Enter, then use the arrow keys to move the picture.">
         <img id="stage-img" alt="" draggable="false">
+        <span id="stage-hint" class="stage-hint"></span>
       </div>
     </div>
     <div class="viewer-info">
       <div class="framing">
-        <label class="zoom">Zoom <input id="zoom" type="range" min="0" max="1000" value="0"></label>
+        <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+        <input id="zoom" class="pointer-only" type="range" min="0" max="1000" value="0" aria-label="Zoom">
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
         <button id="frame-fill" type="button">Fill screen</button>
         <button id="frame-fit" type="button">Whole picture</button>
-        <label class="bg">Background <input id="bg" type="color" value="#000000"></label>
+        <span id="swatches" class="swatches" role="radiogroup" aria-label="Background colour"></span>
+        <input id="bg" class="pointer-only" type="color" value="#000000" aria-label="Another background colour">
       </div>
       <p id="frame-note" class="note"></p>
       <h2 id="viewer-title"></h2>
       <p id="viewer-meta" class="note"></p>
       <div class="viewer-actions">
-        <button id="viewer-add" class="primary">Add to my photos</button>
-        <a id="viewer-link" class="button" target="_blank" rel="noopener">View source</a>
+        <button id="viewer-add" class="primary" autofocus>Add to my photos</button>
+        <button id="viewer-delete" class="danger" hidden>Delete</button>
+        <a id="viewer-link" class="button pointer-only" target="_blank" rel="noopener">View source</a>
         <button id="viewer-close">Close</button>
       </div>
       <p id="viewer-status" class="note" role="status"></p>
     </div>
   </dialog>
 
+  <dialog id="ask" class="ask" aria-labelledby="ask-text">
+    <p id="ask-text"></p>
+    <div class="row">
+      <button id="ask-yes" class="primary"></button>
+      <button id="ask-no" autofocus>Cancel</button>
+    </div>
+  </dialog>
+
   <div id="drop" class="drop" hidden>Drop photos to add them</div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v={{v}}"></script>
 </body>
 </html>

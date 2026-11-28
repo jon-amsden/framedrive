@@ -10,7 +10,7 @@ Every picture is kept twice:
 
   masters/   the picture as it arrived (upright, sRGB, capped in size)
   photos/    what the TV gets: rendered from the master at exactly the
-             display's resolution, so the TV never adds a matte
+             display's resolution, so they fill the screen without a mat
 
 "Framing" (which part of the master shows, and how far it is zoomed) can be
 changed at any time; the photo is simply rendered again from its master.
@@ -25,6 +25,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -59,6 +60,8 @@ PORT = int(os.environ.get("FRAMEDRIVE_PORT") or 80)
 PASSWORD = os.environ.get("FRAMEDRIVE_PASSWORD") or ""
 # The panel's resolution. Every photo on the drive is exactly this size.
 DISPLAY_W, DISPLAY_H = parse_display(os.environ.get("FRAMEDRIVE_DISPLAY"))
+# The Pi saves new photos on the TV itself after a push (see framedrive-usb).
+AUTO_IMPORT = (os.environ.get("FRAMEDRIVE_AUTO_IMPORT") or "off").strip().lower() == "on"
 DISPLAY_ASPECT = DISPLAY_W / DISPLAY_H
 
 PHOTOS = DATA / "photos"
@@ -101,6 +104,20 @@ app.config["MAX_CONTENT_LENGTH"] = 200 * MIB
 
 # Decoding a phone photo takes ~150 MB. One at a time keeps a 1 GB Pi comfortable.
 PROCESS_LOCK = threading.Lock()
+
+STATIC = Path(__file__).resolve().parent / "static"
+
+
+def static_version():
+    """Changes whenever the page's files do, so browsers never mix old and new."""
+    seen = hashlib.sha1()
+    for path in sorted(STATIC.iterdir()):
+        if path.is_file():
+            seen.update(path.name.encode() + path.read_bytes())
+    return seen.hexdigest()[:10]
+
+
+VERSION = static_version()
 
 
 class BadImage(Exception):
@@ -428,20 +445,35 @@ def sync_status():
         "state": status.get("state", "never"),
         "message": status.get("message", ""),
         "at": status.get("at"),
+        # "import" while the Pi is pressing the TV's buttons to save the photos.
+        "step": status.get("step", ""),
+        # After that: "sent" if the presses went out, otherwise why they did not.
+        "imported": status.get("imported"),
+        # What the TV itself reported, when the Pi could ask it: how many
+        # pictures it gained, lost, and now shows without a mat.
+        "saved": status.get("saved"),
+        "removed": status.get("removed"),
+        "mats": status.get("mats"),
+        # How many photos the last push added, and the drive folder they are in.
+        "new": status.get("new"),
+        "folder": status.get("folder", ""),
     }
 
 
 def tv_link():
     """How the USB side looks from the Pi."""
     states = []
+    presented = False
     for path in glob.glob("/sys/class/udc/*/state"):
         try:
             states.append(Path(path).read_text().strip())
+            # Names what the controller is presenting; empty when it is nothing.
+            presented = presented or bool(Path(path).with_name("function").read_text().strip())
         except OSError:
             pass
     if not states:
         return "unavailable"  # no USB device controller: wrong port/model or not rebooted
-    if not os.path.isdir("/sys/module/g_mass_storage"):
+    if not presented:
         return "detached"
     if "configured" in states:
         return "connected"
@@ -453,9 +485,16 @@ def tv_link():
 # --- Web ---------------------------------------------------------------------
 
 
+def from_this_pi():
+    """Is the request from the Pi itself, i.e. the page on the TV screen?"""
+    return request.remote_addr in ("127.0.0.1", "::1")
+
+
 @app.before_request
 def guard():
-    if PASSWORD:
+    # The TV screen cannot type a password, and whoever holds the remote is in
+    # the room anyway.
+    if PASSWORD and not from_this_pi():
         auth = request.authorization
         supplied = (auth.password or "") if auth else ""
         if not hmac.compare_digest(supplied.encode(), PASSWORD.encode()):
@@ -493,7 +532,32 @@ def source_error(exc):
 
 @app.get("/")
 def index():
-    return app.send_static_file("index.html")
+    page = (STATIC / "index.html").read_text().replace("{{v}}", VERSION)
+    return Response(page, mimetype="text/html", headers={"Cache-Control": "no-cache"})
+
+
+_address = {"at": 0.0, "value": None}
+
+
+def address():
+    """Where other devices on the network find this page, to show on the TV."""
+    if time.time() - _address["at"] > 60:
+        suffix = "" if PORT == 80 else f":{PORT}"
+        ip = ""
+        try:
+            # Picks the outgoing network interface; nothing is actually sent.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                ip = probe.getsockname()[0]
+        except OSError:
+            pass
+        name = socket.gethostname().split(".")[0]
+        _address["value"] = {
+            "name": f"http://{name}.local{suffix}" if name else "",
+            "ip": f"http://{ip}{suffix}" if ip and not ip.startswith("127.") else "",
+        }
+        _address["at"] = time.time()
+    return _address["value"]
 
 
 @app.get("/api/state")
@@ -515,6 +579,9 @@ def state():
         tv=tv_link(),
         heic=HEIC,
         display={"width": DISPLAY_W, "height": DISPLAY_H},
+        auto_import=AUTO_IMPORT,
+        version=VERSION,
+        address=address(),
     )
 
 

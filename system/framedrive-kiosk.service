@@ -1,0 +1,30 @@
+[Unit]
+Description=FrameDrive: show the page on the TV screen (HDMI)
+# Takes the place of the text login on the first console.
+After=systemd-user-sessions.service getty@tty1.service plymouth-quit-wait.service framedrive-web.service
+Conflicts=getty@tty1.service
+Wants=framedrive-web.service
+# With no screen plugged in there is nothing to show; keep trying quietly.
+StartLimitIntervalSec=0
+
+[Service]
+User=framedrive-kiosk
+# A login session on the console, which is what grants access to the screen
+# and to the remote's key presses.
+PAMName=framedrive-kiosk
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty1
+UtmpMode=user
+EnvironmentFile=/etc/framedrive.conf
+UnsetEnvironment=FRAMEDRIVE_PASSWORD
+Environment=XDG_SESSION_TYPE=wayland
+ExecStart=/usr/bin/cage -s -- /usr/local/bin/framedrive-kiosk
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

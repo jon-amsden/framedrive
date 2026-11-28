@@ -1,0 +1,4 @@
+# Login session for the FrameDrive screen (framedrive-kiosk.service).
+account  required  pam_unix.so
+session  required  pam_unix.so
+session  required  pam_systemd.so

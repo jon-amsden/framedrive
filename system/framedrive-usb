@@ -10,15 +10,41 @@
 The TV only ever gets a read-only view of the image, so unplugging it at any
 moment is safe. The photo library on the SD card is the source of truth; the
 image is a disposable copy and is rebuilt if it is missing or damaged.
+
+The TV cannot tell which photos it has already saved, so the drive sorts them
+into folders by when they were first pushed:
+
+  New photos/               first pushed in the latest push: the ones to save
+  Pushed 2026-11-28 10.15/  one folder for each of the few pushes before that
+  Pushed earlier/           everything older
+
+With FRAMEDRIVE_AUTO_IMPORT=on the Pi is a USB keyboard to the TV as well as a
+drive, and after a push it presses the buttons that save "New photos" into Art
+Mode, then the ones that leave the TV's drive screen again. It works blind, by
+replaying the presses that do this on one TV (see IMPORT_STEPS), so it is off
+by default.
+
+Given the TV's network address as well (FRAMEDRIVE_TV_ADDRESS), the Pi stops
+guessing: it asks the TV which pictures it holds before and after, so it knows
+when the copy is done and what was saved, and it turns the mat off on the new
+ones. The TV's answers only ever inform; if it does not answer, the presses go
+out as they would without it.
 """
 
+import base64
+import errno
 import fcntl
 import json
 import os
+import shutil
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
+import urllib.request
+import uuid
 from pathlib import Path
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
@@ -29,12 +55,50 @@ PHOTOS = DATA / "photos"
 IMAGE = STATE / "usb.img"
 STATUS_FILE = STATE / "status.json"
 SYNCED_LIST = STATE / "synced.list"
+BATCHES_FILE = STATE / "batches.json"  # {photo name: when it was first pushed}
+UNSAVED_FILE = STATE / "unsaved"  # when the push was whose photos the Pi could not save on the TV
+NEW_FOLDER = "New photos"
+OLDER_FOLDER = "Pushed earlier"
+DATED_FOLDERS = 4  # pushes before the latest that keep a folder of their own
 LOCK_FILE = STATE / "lock"
 POWER_REQUEST = DATA / "power-request"
 POWER_ACTIONS = ("poweroff", "reboot")
 MOUNTPOINT = Path("/run/framedrive-usb/mnt")
 
-MODULE = "g_mass_storage"
+GADGET = Path("/sys/kernel/config/usb_gadget/framedrive")
+LEGACY_MODULE = "g_mass_storage"  # how the drive was presented before there was a keyboard
+KEYBOARD = Path("/dev/hidg0")
+AUTO_IMPORT = (os.environ.get("FRAMEDRIVE_AUTO_IMPORT") or "off").strip().lower() == "on"
+TV_ADDRESS = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
+TV_PORT = 8001  # Samsung's unencrypted port: its Art Mode channel asks for no pairing there
+
+# A plain USB keyboard (the standard "boot keyboard" report: one byte of
+# modifier keys, one unused, then up to six keys that are down).
+KEYBOARD_REPORT = bytes.fromhex(
+    "05010906a101050719e029e715002501750195088102"  # eight modifier keys, one bit each
+    "950175088103"  # one unused byte
+    "950575010508190129059102950175039103"  # five lights, padded to a byte
+    "95067508150025650507190029658100c0"  # six key codes
+)
+KEYS = {"enter": 0x28, "esc": 0x29, "right": 0x4F, "left": 0x50, "down": 0x51, "up": 0x52}
+KEY_GAP = 0.7  # seconds between presses: the pace that was tested
+
+# What saves the new photos, as (what it does, presses, what to wait for after).
+# Recorded on a Samsung Frame whose drive screen opens with the highlight on the
+# first folder ("New photos" sorts first), shows a folder as two rows that
+# scroll sideways above a bar of buttons, and starts each screen at top left.
+# So Down, Down reaches the bar however many photos there are.
+IMPORT_STEPS = (
+    ("open New photos", "enter", "folder"),
+    ("Filter By: Photos", "down down enter down down enter", "list"),  # without it, sending is greyed out
+    ("Options: Send to Art Mode", "down down right right enter down enter", "screen"),
+    ("Select All, Send", "down down enter right enter", "copy"),
+    ("Close", "enter", "screen"),
+    ("back to the folders", "esc", "screen"),
+)
+# From the list of folders: leave the drive screen, which puts the TV back
+# where it was before the drive was plugged in. Exit is left of Cancel.
+LEAVE_STEPS = (("Exit", "esc left enter", "screen"),)
 PARTITION_START = 2048 * 512  # one FAT32 partition at the usual 1 MiB offset
 MIN_UNPLUGGED_SECONDS = 4  # long enough for the TV to notice the drive went away
 
@@ -79,15 +143,51 @@ def read_status():
         return {}
 
 
+def udc_states():
+    states = []
+    for path in Path("/sys/class/udc").glob("*/state"):
+        try:
+            states.append(path.read_text().strip())
+        except OSError:
+            pass
+    return states
+
+
 def gadget_loaded():
-    return Path("/sys/module", MODULE).is_dir()
+    try:
+        if (GADGET / "UDC").read_text().strip():
+            return True
+    except OSError:
+        pass
+    return Path("/sys/module", LEGACY_MODULE).is_dir()
+
+
+def remove_gadget():
+    """Take our gadget apart: configfs only lets go of it piece by piece."""
+    if not GADGET.is_dir():
+        return
+    try:
+        (GADGET / "UDC").write_text("\n")  # unplug
+    except OSError:
+        pass  # was not plugged in
+    for link in GADGET.glob("configs/*/*"):
+        if link.is_symlink():
+            link.unlink()
+    for pattern in ("configs/*/strings/*", "configs/*", "functions/*", "strings/*"):
+        for folder in GADGET.glob(pattern):
+            folder.rmdir()
+    GADGET.rmdir()
 
 
 def detach():
+    try:
+        remove_gadget()
+    except OSError as exc:
+        raise Failure(f"Could not unplug the drive from the TV ({exc})") from exc
     for _ in range(5):
-        if not gadget_loaded():
+        if not Path("/sys/module", LEGACY_MODULE).is_dir():
             return
-        run("modprobe", "-r", MODULE, check=False)
+        run("modprobe", "-r", LEGACY_MODULE, check=False)
         time.sleep(1)
     if gadget_loaded():
         raise Failure("Could not unplug the drive from the TV (module is busy)")
@@ -96,16 +196,59 @@ def detach():
 def attach():
     if gadget_loaded():
         return
-    if not any(Path("/sys/class/udc").glob("*")):
+    controllers = sorted(path.name for path in Path("/sys/class/udc").glob("*"))
+    if not controllers:
         raise Failure(
             "This Pi has no USB device controller available. Reboot after "
             "installing; if it persists, this Pi model or port cannot act as a USB drive."
         )
-    run(
-        "modprobe", MODULE,
-        f"file={IMAGE}", "removable=1", "ro=1", "stall=0",
-        "iSerialNumber=FRAMEDRIVE0001",
-    )
+    run("modprobe", "libcomposite")
+    if not GADGET.parent.is_dir():
+        run("mount", "-t", "configfs", "none", "/sys/kernel/config", check=False)
+    try:
+        remove_gadget()  # left over from an interrupted run
+        build_gadget(controllers[0])
+    except OSError as exc:
+        try:
+            remove_gadget()
+        except OSError:
+            pass
+        raise Failure(f"Could not present the drive to the TV ({exc})") from exc
+
+
+def build_gadget(controller):
+    def put(path, value):
+        (GADGET / path).write_text(f"{value}\n")
+
+    GADGET.mkdir()
+    # A drive on its own keeps the identity it always had; with a keyboard it
+    # is a "multifunction composite gadget".
+    put("idVendor", "0x1d6b" if AUTO_IMPORT else "0x0525")
+    put("idProduct", "0x0104" if AUTO_IMPORT else "0xa4a5")
+    (GADGET / "strings/0x409").mkdir()
+    put("strings/0x409/manufacturer", "FrameDrive")
+    put("strings/0x409/product", "FrameDrive")
+    put("strings/0x409/serialnumber", "FRAMEDRIVE0001")
+    (GADGET / "configs/c.1/strings/0x409").mkdir(parents=True)
+    put("configs/c.1/strings/0x409/configuration", "FrameDrive")
+
+    # Read-only: the TV can never change the image, so unplugging is always safe.
+    (GADGET / "functions/mass_storage.0").mkdir()
+    put("functions/mass_storage.0/stall", 0)
+    put("functions/mass_storage.0/lun.0/removable", 1)
+    put("functions/mass_storage.0/lun.0/ro", 1)
+    put("functions/mass_storage.0/lun.0/file", IMAGE)
+    (GADGET / "configs/c.1/mass_storage.0").symlink_to(GADGET / "functions/mass_storage.0")
+
+    if AUTO_IMPORT:
+        (GADGET / "functions/hid.0").mkdir()
+        put("functions/hid.0/protocol", 1)  # keyboard
+        put("functions/hid.0/subclass", 1)  # usable before the host loads a driver
+        put("functions/hid.0/report_length", 8)
+        (GADGET / "functions/hid.0/report_desc").write_bytes(KEYBOARD_REPORT)
+        (GADGET / "configs/c.1/hid.0").symlink_to(GADGET / "functions/hid.0")
+
+    put("UDC", controller)  # plug in
 
 
 def create_image():
@@ -126,6 +269,8 @@ def create_image():
     finally:
         run("losetup", "--detach", loop, check=False)
     os.replace(tmp, IMAGE)
+    # An empty drive, but not a forgotten history: photos pushed before a rebuild
+    # go back into their old folders rather than turning up as new again.
     SYNCED_LIST.unlink(missing_ok=True)
 
 
@@ -143,21 +288,397 @@ def mount_image():
     run("mount", "-t", "vfat", "-o", options, IMAGE, MOUNTPOINT)
 
 
-def copy_library():
-    """Make the mounted drive an exact copy of the library. Returns [(name, size)]."""
-    result = run(
-        "rsync", "-r", "--size-only", "--delete", "--delete-excluded",
-        "--include=*.jpg", "--exclude=*",
-        f"{PHOTOS}/", f"{MOUNTPOINT}/",
-        check=False,
-    )
-    if result.returncode != 0:
-        if "No space left" in result.stderr:
-            raise Failure("The photos do not fit on the drive image")
-        detail = result.stderr.strip().splitlines()[-2:]
-        raise Failure(f"Copy failed: {' / '.join(detail) or result.returncode}")
-    with os.scandir(MOUNTPOINT) as entries:
-        return sorted((e.name, e.stat().st_size) for e in entries if e.is_file())
+def library():
+    """The photos to put on the drive: {name: size}. Plain files only, because
+    the folder belongs to the unprivileged web process."""
+    photos = {}
+    with os.scandir(PHOTOS) as entries:
+        for entry in entries:
+            if entry.name.endswith(".jpg") and entry.is_file(follow_symlinks=False):
+                photos[entry.name] = entry.stat(follow_symlinks=False).st_size
+    return photos
+
+
+def read_batches(photos):
+    """When each photo was first pushed: {name: time}, only for photos still here."""
+    try:
+        batches = json.loads(BATCHES_FILE.read_text())
+        if not isinstance(batches, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        # No record yet (a drive from before there were folders): whatever is
+        # on the drive now was pushed some time earlier.
+        batches = {}
+        try:
+            for line in SYNCED_LIST.read_text().splitlines():
+                batches[line.partition("\t")[0]] = 0
+        except OSError:
+            pass
+    return {
+        name: when for name, when in batches.items()
+        if name in photos and isinstance(when, (int, float))
+    }
+
+
+def read_unsaved():
+    try:
+        return int(UNSAVED_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def folder_plan(photos, batches, now):
+    """Which folder each photo belongs in: {name: folder}. Adds the photos that
+    have never been pushed to `batches`, as pushed now."""
+    for name in photos:
+        batches.setdefault(name, now)
+    dated = sorted({when for when in batches.values() if 0 < when < now}, reverse=True)
+    dated = set(dated[:DATED_FOLDERS])
+
+    def folder(when):
+        if when == now:
+            return NEW_FOLDER
+        if when in dated:
+            return time.strftime("Pushed %Y-%m-%d %H.%M", time.localtime(when))
+        return OLDER_FOLDER
+
+    return {name: folder(batches[name]) for name in photos}
+
+
+def copy_photo(name, target):
+    fd = os.open(PHOTOS / name, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise Failure(f"{name} is not a photo file")
+        with open(target, "wb") as out:
+            shutil.copyfileobj(source, out, 1024 * 1024)
+
+
+def copy_library(photos, plan):
+    """Make the mounted drive hold exactly `photos`, each in its planned folder."""
+    on_drive = {}  # name -> where it is now
+    for folder, _, files in os.walk(MOUNTPOINT):
+        for name in files:
+            path = Path(folder, name)
+            if name in photos and name not in on_drive and path.stat().st_size == photos[name]:
+                on_drive[name] = path
+            else:
+                path.unlink()  # deleted from the library, changed, or a stray file
+    try:
+        for name in sorted(photos):
+            target = MOUNTPOINT / plan[name] / name
+            target.parent.mkdir(exist_ok=True)
+            if name not in on_drive:
+                copy_photo(name, target)
+            elif on_drive[name] != target:
+                os.replace(on_drive[name], target)  # same drive: a move, not a copy
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise Failure("The photos do not fit on the drive image") from exc
+        raise Failure(f"Copy failed: {exc}") from exc
+    for folder in [entry for entry in MOUNTPOINT.iterdir() if entry.is_dir()]:
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+
+class TVError(Exception):
+    """The TV's network service did not do what was asked."""
+
+
+class ArtChannel:
+    """The TV's own network service for Art Mode (Samsung's "art-app" channel):
+    a WebSocket carrying JSON requests and replies. Written against the
+    standard library so the Pi needs nothing installed for it."""
+
+    def __init__(self, host, timeout=6):
+        self.sock = socket.create_connection((host, TV_PORT), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        name = base64.b64encode(b"FrameDrive").decode()
+        self.sock.sendall((
+            f"GET /api/v2/channels/com.samsung.art-app?name={name} HTTP/1.1\r\n"
+            f"Host: {host}:{TV_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.buffer = b""
+        head = self._until(b"\r\n\r\n")
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise TVError("the TV refused the connection")
+        deadline = time.monotonic() + timeout
+        while self._message(deadline).get("event") != "ms.channel.ready":
+            pass
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _until(self, marker):
+        while marker not in self.buffer:
+            self._more()
+        head, self.buffer = self.buffer.split(marker, 1)
+        return head
+
+    def _more(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise TVError("the TV closed the connection")
+        self.buffer += chunk
+
+    def _take(self, count):
+        while len(self.buffer) < count:
+            self._more()
+        taken, self.buffer = self.buffer[:count], self.buffer[count:]
+        return taken
+
+    def _frame(self, opcode, payload):
+        mask = os.urandom(4)
+        size = len(payload)
+        if size < 126:
+            head = bytes([0x80 | opcode, 0x80 | size])
+        elif size < 65536:
+            head = bytes([0x80 | opcode, 0x80 | 126]) + struct.pack(">H", size)
+        else:
+            head = bytes([0x80 | opcode, 0x80 | 127]) + struct.pack(">Q", size)
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _message(self, deadline):
+        """The next JSON message from the TV."""
+        text = b""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TVError("the TV did not answer in time")
+            self.sock.settimeout(remaining)
+            try:
+                first, second = self._take(2)
+                size = second & 0x7F
+                if size == 126:
+                    size = struct.unpack(">H", self._take(2))[0]
+                elif size == 127:
+                    size = struct.unpack(">Q", self._take(8))[0]
+                if size > 32 * 1024 * 1024:
+                    raise TVError("the TV sent something enormous")
+                mask = self._take(4) if second & 0x80 else None
+                payload = self._take(size)
+            except socket.timeout:
+                raise TVError("the TV did not answer in time") from None
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            opcode = first & 0x0F
+            if opcode == 0x9:  # ping
+                self._frame(0xA, payload)
+            elif opcode == 0x8:
+                raise TVError("the TV closed the connection")
+            elif opcode in (0x0, 0x1):
+                text += payload
+                if first & 0x80:  # last piece of the message
+                    try:
+                        return json.loads(text)
+                    except ValueError:
+                        raise TVError("the TV sent something unreadable") from None
+
+    def ask(self, request, timeout=8, **fields):
+        """Send one request; return the TV's reply to it as a dict."""
+        ident = str(uuid.uuid4())
+        body = {"request": request, "id": ident, "request_id": ident, **fields}
+        self._frame(0x1, json.dumps({"method": "ms.channel.emit", "params": {
+            "event": "art_app_request", "to": "host", "data": json.dumps(body)}}).encode())
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self._message(deadline)
+            if message.get("event") != "d2d_service_message":
+                continue
+            try:
+                reply = json.loads(message.get("data"))
+            except (TypeError, ValueError):
+                continue
+            if reply.get("request_id") == ident or reply.get("id") == ident:
+                if reply.get("event") == "error":
+                    raise TVError(f"the TV answered with error {reply.get('error_code')}")
+                return reply
+
+    def photos(self):
+        """Every picture the TV holds: a list of dicts."""
+        reply = self.ask("get_content_list", category="MY-C0002", timeout=15)
+        try:
+            return json.loads(reply["content_list"])
+        except (KeyError, TypeError, ValueError):
+            raise TVError("the TV's list of pictures was unreadable") from None
+
+
+def tv_power_state(host, timeout=4):
+    """"on", "standby", ... from the TV's public information page."""
+    with urllib.request.urlopen(f"http://{host}:{TV_PORT}/api/v2/", timeout=timeout) as reply:
+        return json.load(reply).get("device", {}).get("PowerState", "")
+
+
+MY_PHOTOS = "MY-C0002"  # the TV's name for its "My Photos" collection
+
+
+def tv_pictures():
+    """What is in My Photos on the TV: {(id, where from, date): mat}. None if
+    the TV's address is not set or it does not answer. The id alone does not
+    identify a picture: the TV has been seen to hand a new picture the id of
+    one it already held, which was then gone."""
+    if not TV_ADDRESS:
+        return None
+    channel = None
+    try:
+        channel = ArtChannel(TV_ADDRESS)
+        return {
+            (item["content_id"], item.get("content_type"), item.get("image_date")): item.get("matte_id")
+            for item in channel.photos()
+            if isinstance(item, dict) and item.get("category_id") == MY_PHOTOS and "content_id" in item
+        }
+    except (TVError, OSError) as exc:
+        log(f"TV not asked ({exc})")
+        return None
+    finally:
+        if channel:
+            channel.close()
+
+
+def tv_changes(before, after):
+    """Compare two answers from tv_pictures(): the ids of the pictures that
+    arrived from USB, those of them that have a mat, and how many pictures the
+    TV held before and no longer lists."""
+    arrived = {key for key in after.keys() - before.keys() if key[1] == "usb"}
+    with_mat = {key[0] for key in arrived if after[key] != "none"}
+    return {key[0] for key in arrived}, with_mat, len(before.keys() - after.keys())
+
+
+def remove_mats(pictures):
+    """Ask the TV to show these pictures without a mat. Returns how many it did."""
+    done = 0
+    channel = None
+    try:
+        channel = ArtChannel(TV_ADDRESS)
+        for picture in sorted(pictures):
+            channel.ask("change_matte", content_id=picture, matte_id="none")
+            done += 1
+    except (TVError, OSError) as exc:
+        log(f"mats: stopped after {done} of {len(pictures)} ({exc})")
+    finally:
+        if channel:
+            channel.close()
+    return done
+
+
+def tv_read_bytes():
+    """How much the TV has read from the drive since it was plugged in. The
+    kernel thread that serves the drive is the only thing with this name."""
+    total = 0
+    for comm in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if comm.read_text().strip() == "file-storage":
+                for line in comm.with_name("io").read_text().splitlines():
+                    if line.startswith("rchar:"):
+                        total += int(line.split()[1])
+        except (OSError, ValueError):
+            pass
+    return total
+
+
+def wait_quiet(at_least, at_most, quiet=1.5):
+    """Wait `at_least` seconds, then on until the TV has read nothing from the
+    drive for `quiet` seconds (it is busy while it reads), up to `at_most`."""
+    start = time.monotonic()
+    time.sleep(at_least)
+    seen, since = tv_read_bytes(), time.monotonic()
+    while time.monotonic() - start < at_most and time.monotonic() - since < quiet:
+        time.sleep(0.25)
+        now = tv_read_bytes()
+        if now != seen:
+            seen, since = now, time.monotonic()
+
+
+def press(key):
+    def send(report):
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                os.write(keyboard, report)
+                return
+            except BlockingIOError:  # the TV has not collected the last one yet
+                if time.monotonic() > deadline:
+                    raise Failure("The TV is not listening to the Pi's keyboard") from None
+                time.sleep(0.02)
+
+    try:
+        keyboard = os.open(KEYBOARD, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        raise Failure(f"The Pi's keyboard is not available ({exc})") from exc
+    try:
+        send(bytes([0, 0, KEYS[key], 0, 0, 0, 0, 0]))
+        time.sleep(0.05)
+        send(bytes(8))  # all keys up
+    except OSError as exc:
+        raise Failure(f"The TV stopped listening to the Pi's keyboard ({exc})") from exc
+    finally:
+        os.close(keyboard)
+
+
+def drive_tv(count):
+    """Press the TV's buttons: save the `count` photos in "New photos" into
+    Art Mode if there are any, then leave the drive screen the TV opened when
+    the drive was plugged in. Raises Failure if the TV is not there to be
+    driven. Returns what the TV itself reported, as a dict that is empty when
+    it was not asked or did not answer: "saved" (pictures it gained), "removed"
+    (pictures it held before and no longer lists) and "mats" (new pictures
+    that now have no mat)."""
+    if TV_ADDRESS:
+        try:
+            if tv_power_state(TV_ADDRESS) == "standby":
+                raise Failure("the TV is off")
+        except (OSError, ValueError) as exc:
+            log(f"TV power not known ({exc})")
+    deadline = time.monotonic() + 20
+    while "configured" not in udc_states():
+        if time.monotonic() > deadline:
+            raise Failure("the TV did not start reading the drive (is it on?)")
+        time.sleep(0.25)
+    wait_quiet(5, 20)  # the TV switches to its drive screen by itself
+    before = tv_pictures() if count else None
+    after = None
+
+    def copied():
+        # A press that lands before the copy is done lands on the copy's own
+        # Cancel button. Six photos were seen to take about a second.
+        nonlocal after
+        if before is None:  # nobody to ask: several times what it should need
+            time.sleep(min(600, 5 + count))
+            return
+        give_up = time.monotonic() + 30 + 3 * count
+        while time.monotonic() < give_up:
+            time.sleep(1)
+            after = tv_pictures()
+            if after is None:  # it stopped answering: fall back to waiting
+                time.sleep(min(600, 5 + count))
+                return
+            if len(tv_changes(before, after)[0]) >= count:
+                return
+
+    waits = {
+        "screen": lambda: time.sleep(1.5),
+        # Thumbnails: the TV reads every photo in the folder to draw them.
+        "folder": lambda: wait_quiet(2, 30 + 2 * count),
+        # The folder again, filtered: the TV may show a spinner for a moment.
+        "list": lambda: wait_quiet(1.5, 20 + count),
+        "copy": copied,
+    }
+    for what, keys, then in (IMPORT_STEPS if count else ()) + LEAVE_STEPS:
+        log(f"TV: {what}")
+        for key in keys.split():
+            press(key)
+            time.sleep(KEY_GAP)
+        waits[then]()
+    if before is None or after is None:
+        return {}
+    arrived, with_mat, gone = tv_changes(before, after)
+    report = {"saved": len(arrived), "removed": gone}
+    report["mats"] = len(arrived) - len(with_mat) + (remove_mats(with_mat) if with_mat else 0)
+    log(f"TV reports: {report}")
+    return report
 
 
 def sync():
@@ -174,12 +695,22 @@ def sync():
             log(f"drive image would not mount ({exc}); rebuilding it")
             create_image()
             mount_image()
+        photos = library()
+        batches = read_batches(photos)
+        # Photos the Pi was meant to save on the TV but could not (the TV was
+        # off, say) are still new to the TV: put them in "New photos" again.
+        unsaved = read_unsaved()
+        batches = {name: when for name, when in batches.items() if when != unsaved}
+        now = int(time.time())
+        plan = folder_plan(photos, batches, now)
         try:
-            files = copy_library()
+            copy_library(photos, plan)
         finally:
             run("sync", check=False)
             run("umount", MOUNTPOINT)
-        write_atomic(SYNCED_LIST, "".join(f"{name}\t{size}\n" for name, size in files))
+        write_atomic(BATCHES_FILE, json.dumps(batches))
+        write_atomic(SYNCED_LIST, "".join(f"{name}\t{size}\n" for name, size in sorted(photos.items())))
+        new = sum(1 for folder in plan.values() if folder == NEW_FOLDER)
         failed = False
     finally:
         # Whatever happened, hand the TV back whatever drive we have.
@@ -191,7 +722,27 @@ def sync():
                 if not failed:
                     raise
                 log(f"also failed to re-attach: {exc}")  # keep the first error
-    write_status("ok", f"{len(files)} photos on the drive", count=len(files))
+    # "sent": the presses went out. Otherwise why not; None: not asked to.
+    imported = None
+    report = {}
+    UNSAVED_FILE.unlink(missing_ok=True)
+    if AUTO_IMPORT:
+        if new:
+            # Until the presses have gone out, these photos count as unsaved,
+            # also if the power goes while the Pi is at it.
+            write_atomic(UNSAVED_FILE, f"{now}\n")
+            write_status("syncing", "Saving the new photos on the TV", step="import")
+        try:
+            report = drive_tv(new)
+            imported = "sent"
+            UNSAVED_FILE.unlink(missing_ok=True)
+        except Failure as exc:
+            log(f"TV not driven: {exc}")
+            imported = str(exc)
+    write_status(
+        "ok", f"{len(photos)} photos on the drive, {new} of them new",
+        count=len(photos), new=new, folder=NEW_FOLDER, imported=imported, **report,
+    )
 
 
 def boot_attach():
