@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FrameDrive</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>FrameDrive</h1>
+    <div class="meta">
+      <span id="tv" class="pill">…</span>
+      <span id="usage" class="usage"></span>
+    </div>
+  </header>
+
+  <section id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button id="push" class="primary" hidden>Push to TV</button>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button id="tab-library" role="tab" aria-controls="view-library" aria-selected="true">My photos</button>
+    <button id="tab-explore" role="tab" aria-controls="view-explore" aria-selected="false">Explore</button>
+  </nav>
+
+  <div id="view-library" role="tabpanel" aria-labelledby="tab-library">
+    <section class="toolbar">
+      <label class="button primary">
+        Add photos
+        <input id="files" type="file" accept="image/*" multiple hidden>
+      </label>
+      <label class="check">
+        New pictures:
+        <select id="framing">
+          <option value="fill">Fill the screen (crop the edges)</option>
+          <option value="fit">Show the whole picture (bars at the sides)</option>
+        </select>
+      </label>
+      <span class="spacer"></span>
+      <span id="selection" hidden>
+        <span id="selected-count"></span>
+        <button id="delete" class="danger">Delete</button>
+        <button id="clear">Clear</button>
+      </span>
+    </section>
+
+    <section id="uploads" class="uploads" hidden>
+      <div id="upload-progress"></div>
+      <ul id="upload-errors"></ul>
+    </section>
+
+    <main>
+      <p id="empty" class="empty" hidden>No photos yet. Drop some here, use <b>Add photos</b>, or find some in <b>Explore</b>.</p>
+      <p id="grid-hint" class="note grid-hint" hidden>Each photo is exactly the size of the TV screen, so the TV adds no matte. Click one to change how it is cropped.</p>
+      <div id="grid" class="grid"></div>
+    </main>
+
+    <details class="help">
+      <summary>Getting the photos into Art Mode on the TV</summary>
+      <ol>
+        <li>Press <b>Push to TV</b> above. The TV sees the USB drive unplug and plug back in.</li>
+        <li>On the TV, switch to Art Mode and open <b>My Collection</b> (called <b>My Photos</b> on some models).</li>
+        <li>Choose the USB drive, select <b>Save</b>, pick the new photos, and confirm.</li>
+      </ol>
+      <p>The TV copies the photos into its own memory, so they stay in Art Mode even while this drive is updating.
+         Photos you delete here leave the drive, but must be removed from the TV's memory with the remote.</p>
+    </details>
+  </div>
+
+  <div id="view-explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+    <form id="search-form" class="search">
+      <input id="q" type="search" placeholder="Search for an artist, a place, a subject" autocomplete="off" aria-label="Search">
+      <button class="primary">Search</button>
+    </form>
+    <div id="sources" class="chips" role="radiogroup" aria-label="Collection to search"></div>
+    <div id="feeds-row" class="feeds" hidden>
+      <span class="note">Browse:</span>
+      <div id="feeds" class="chips" role="radiogroup" aria-label="Feed to browse"></div>
+    </div>
+    <div class="explore-options">
+      <span id="source-note" class="note"></span>
+      <label class="check"><input id="landscape" type="checkbox"> Landscape only</label>
+    </div>
+    <div id="suggestions" class="suggestions">
+      <p class="note">Try one of these:</p>
+      <div id="suggestion-chips" class="chips"></div>
+    </div>
+    <p id="explore-message" class="empty" hidden></p>
+    <div id="results" class="results"></div>
+    <div class="more"><button id="more" hidden>More results</button></div>
+  </div>
+
+  <footer class="power">
+    <span class="note">This Pi:</span>
+    <button id="restart" type="button">Restart</button>
+    <button id="shutdown" type="button">Shut down</button>
+    <p id="power-note" class="note" role="status"></p>
+  </footer>
+
+  <dialog id="viewer" aria-labelledby="viewer-title">
+    <div class="stage-wrap">
+      <div id="stage" class="stage" tabindex="0" role="application"
+           aria-label="What the TV will show. Drag or use the arrow keys to move the picture; scroll, pinch or press plus and minus to zoom.">
+        <img id="stage-img" alt="" draggable="false">
+      </div>
+    </div>
+    <div class="viewer-info">
+      <div class="framing">
+        <label class="zoom">Zoom <input id="zoom" type="range" min="0" max="1000" value="0"></label>
+        <button id="frame-fill" type="button">Fill screen</button>
+        <button id="frame-fit" type="button">Whole picture</button>
+        <label class="bg">Background <input id="bg" type="color" value="#000000"></label>
+      </div>
+      <p id="frame-note" class="note"></p>
+      <h2 id="viewer-title"></h2>
+      <p id="viewer-meta" class="note"></p>
+      <div class="viewer-actions">
+        <button id="viewer-add" class="primary">Add to my photos</button>
+        <a id="viewer-link" class="button" target="_blank" rel="noopener">View source</a>
+        <button id="viewer-close">Close</button>
+      </div>
+      <p id="viewer-status" class="note" role="status"></p>
+    </div>
+  </dialog>
+
+  <div id="drop" class="drop" hidden>Drop photos to add them</div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

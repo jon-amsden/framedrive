@@ -1,0 +1,9 @@
+[Unit]
+Description=FrameDrive: watch for "Push to TV" requests from the web UI
+
+[Path]
+PathChanged=/var/lib/framedrive/sync-request
+Unit=framedrive-sync.service
+
+[Install]
+WantedBy=multi-user.target

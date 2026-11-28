@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""FrameDrive root helper: owns the USB drive image and the USB gadget.
+
+  framedrive-usb attach   present the drive to the TV (run at boot)
+  framedrive-usb sync     unplug from the TV, copy the library onto the drive, replug
+  framedrive-usb detach   unplug from the TV
+  framedrive-usb power    shut down or restart the Pi, if the web page asked for it
+  framedrive-usb status   print the last recorded status
+
+The TV only ever gets a read-only view of the image, so unplugging it at any
+moment is safe. The photo library on the SD card is the source of truth; the
+image is a disposable copy and is rebuilt if it is missing or damaged.
+"""
+
+import fcntl
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
+STATE = Path(os.environ.get("FRAMEDRIVE_USB_STATE") or "/var/lib/framedrive-usb")
+SIZE_MB = int(os.environ.get("FRAMEDRIVE_IMAGE_SIZE_MB") or 2048)
+
+PHOTOS = DATA / "photos"
+IMAGE = STATE / "usb.img"
+STATUS_FILE = STATE / "status.json"
+SYNCED_LIST = STATE / "synced.list"
+LOCK_FILE = STATE / "lock"
+POWER_REQUEST = DATA / "power-request"
+POWER_ACTIONS = ("poweroff", "reboot")
+MOUNTPOINT = Path("/run/framedrive-usb/mnt")
+
+MODULE = "g_mass_storage"
+PARTITION_START = 2048 * 512  # one FAT32 partition at the usual 1 MiB offset
+MIN_UNPLUGGED_SECONDS = 4  # long enough for the TV to notice the drive went away
+
+
+class Failure(Exception):
+    """An expected problem with a message worth showing in the web UI."""
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def run(*cmd, check=True, stdin=None):
+    result = subprocess.run(
+        [str(c) for c in cmd], input=stdin, capture_output=True, text=True
+    )
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()[-3:]
+        raise Failure(f"{cmd[0]} failed: {' / '.join(detail) or result.returncode}")
+    return result
+
+
+def write_atomic(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def write_status(state, message="", **extra):
+    log(f"{state}: {message}" if message else state)
+    write_atomic(
+        STATUS_FILE,
+        json.dumps({"state": state, "message": message, "at": time.time(), **extra}),
+    )
+
+
+def read_status():
+    try:
+        return json.loads(STATUS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def gadget_loaded():
+    return Path("/sys/module", MODULE).is_dir()
+
+
+def detach():
+    for _ in range(5):
+        if not gadget_loaded():
+            return
+        run("modprobe", "-r", MODULE, check=False)
+        time.sleep(1)
+    if gadget_loaded():
+        raise Failure("Could not unplug the drive from the TV (module is busy)")
+
+
+def attach():
+    if gadget_loaded():
+        return
+    if not any(Path("/sys/class/udc").glob("*")):
+        raise Failure(
+            "This Pi has no USB device controller available. Reboot after "
+            "installing; if it persists, this Pi model or port cannot act as a USB drive."
+        )
+    run(
+        "modprobe", MODULE,
+        f"file={IMAGE}", "removable=1", "ro=1", "stall=0",
+        "iSerialNumber=FRAMEDRIVE0001",
+    )
+
+
+def create_image():
+    log(f"creating a {SIZE_MB} MB FAT32 drive image")
+    tmp = IMAGE.with_name(IMAGE.name + ".new")
+    try:
+        with open(tmp, "wb") as f:
+            # Claim the space now, so a later copy onto the drive cannot run out.
+            os.posix_fallocate(f.fileno(), 0, SIZE_MB * 1024 * 1024)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise Failure(f"Not enough free space on the SD card for the {SIZE_MB} MB drive") from exc
+    os.chmod(tmp, 0o600)
+    run("sfdisk", "--quiet", tmp, stdin="label: dos\nstart=2048, type=c\n")
+    loop = run("losetup", "--find", "--show", "--offset", PARTITION_START, tmp).stdout.strip()
+    try:
+        run("mkfs.vfat", "-F", "32", "-n", "FRAME", loop)
+    finally:
+        run("losetup", "--detach", loop, check=False)
+    os.replace(tmp, IMAGE)
+    SYNCED_LIST.unlink(missing_ok=True)
+
+
+def image_ok():
+    try:
+        return IMAGE.stat().st_size == SIZE_MB * 1024 * 1024
+    except OSError:
+        return False
+
+
+def mount_image():
+    MOUNTPOINT.mkdir(parents=True, exist_ok=True)
+    run("umount", MOUNTPOINT, check=False)  # left over from an interrupted run
+    options = f"loop,offset={PARTITION_START},utf8,shortname=mixed,noatime"
+    run("mount", "-t", "vfat", "-o", options, IMAGE, MOUNTPOINT)
+
+
+def copy_library():
+    """Make the mounted drive an exact copy of the library. Returns [(name, size)]."""
+    result = run(
+        "rsync", "-r", "--size-only", "--delete", "--delete-excluded",
+        "--include=*.jpg", "--exclude=*",
+        f"{PHOTOS}/", f"{MOUNTPOINT}/",
+        check=False,
+    )
+    if result.returncode != 0:
+        if "No space left" in result.stderr:
+            raise Failure("The photos do not fit on the drive image")
+        detail = result.stderr.strip().splitlines()[-2:]
+        raise Failure(f"Copy failed: {' / '.join(detail) or result.returncode}")
+    with os.scandir(MOUNTPOINT) as entries:
+        return sorted((e.name, e.stat().st_size) for e in entries if e.is_file())
+
+
+def sync():
+    write_status("syncing", "Updating the drive")
+    detach()
+    unplugged_at = time.monotonic()
+    failed = True
+    try:
+        if not image_ok():
+            create_image()
+        try:
+            mount_image()
+        except Failure as exc:
+            log(f"drive image would not mount ({exc}); rebuilding it")
+            create_image()
+            mount_image()
+        try:
+            files = copy_library()
+        finally:
+            run("sync", check=False)
+            run("umount", MOUNTPOINT)
+        write_atomic(SYNCED_LIST, "".join(f"{name}\t{size}\n" for name, size in files))
+        failed = False
+    finally:
+        # Whatever happened, hand the TV back whatever drive we have.
+        time.sleep(max(0.0, MIN_UNPLUGGED_SECONDS - (time.monotonic() - unplugged_at)))
+        if IMAGE.exists():
+            try:
+                attach()
+            except Failure as exc:
+                if not failed:
+                    raise
+                log(f"also failed to re-attach: {exc}")  # keep the first error
+    write_status("ok", f"{len(files)} photos on the drive", count=len(files))
+
+
+def boot_attach():
+    # A sync cut short by a power loss leaves a half-written image: redo it.
+    if not image_ok() or read_status().get("state") == "syncing":
+        sync()
+    else:
+        attach()
+
+
+def power():
+    """Shut down or restart, as asked for by the web page.
+
+    The request file lives in a folder the unprivileged web process can write,
+    so take nothing from it except one of two known words, and only if it was
+    written in the last minute (a leftover request must never act later).
+    """
+    action = ""
+    try:
+        fd = os.open(POWER_REQUEST, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            info = os.fstat(f.fileno())
+            if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime < 60:
+                action = f.read(32).strip()
+    except OSError:
+        pass
+    POWER_REQUEST.unlink(missing_ok=True)
+    if action not in POWER_ACTIONS:
+        log("no valid power request; nothing to do")
+        return
+    # Waiting for the lock (held by main) means a sync in progress finishes first.
+    log(f"web page asked for: {action}")
+    run("systemctl", action)
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "status":
+        print(json.dumps(read_status(), indent=2))
+        print("gadget loaded:", gadget_loaded())
+        return 0
+    actions = {"attach": boot_attach, "sync": sync, "detach": detach, "power": power}
+    if command not in actions:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("framedrive-usb must run as root", file=sys.stderr)
+        return 1
+
+    STATE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            actions[command]()
+        except Failure as exc:
+            write_status("error", str(exc))
+            return 1
+        except Exception as exc:  # unexpected: still tell the web UI
+            write_status("error", f"Unexpected error: {exc}")
+            raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

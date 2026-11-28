@@ -1,0 +1,739 @@
+#!/usr/bin/env python3
+"""FrameDrive web UI.
+
+Manages the photo library on the Pi and asks the root helper (framedrive-usb)
+to copy it onto the USB drive image the TV sees. This process runs as an
+unprivileged user: it never touches the drive image or the USB gadget itself.
+It only writes a request file that a systemd path unit watches.
+
+Every picture is kept twice:
+
+  masters/   the picture as it arrived (upright, sRGB, capped in size)
+  photos/    what the TV gets: rendered from the master at exactly the
+             display's resolution, so the TV never adds a matte
+
+"Framing" (which part of the master shows, and how far it is zoomed) can be
+changed at any time; the photo is simply rendered again from its master.
+"""
+
+import glob
+import hashlib
+import hmac
+import io
+import json
+import math
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, request, send_from_directory
+from PIL import Image, ImageOps
+
+import sources
+
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    HEIC = True
+except Exception:
+    HEIC = False
+
+MIB = 1024 * 1024
+
+
+def parse_display(text):
+    match = re.fullmatch(r"\s*(\d{3,5})\s*[xX×]\s*(\d{3,5})\s*", text or "")
+    return (int(match[1]), int(match[2])) if match else (3840, 2160)
+
+
+DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
+USB_STATE = Path(os.environ.get("FRAMEDRIVE_USB_STATE") or "/var/lib/framedrive-usb")
+IMAGE_SIZE_MB = int(os.environ.get("FRAMEDRIVE_IMAGE_SIZE_MB") or 2048)
+PORT = int(os.environ.get("FRAMEDRIVE_PORT") or 80)
+PASSWORD = os.environ.get("FRAMEDRIVE_PASSWORD") or ""
+# The panel's resolution. Every photo on the drive is exactly this size.
+DISPLAY_W, DISPLAY_H = parse_display(os.environ.get("FRAMEDRIVE_DISPLAY"))
+DISPLAY_ASPECT = DISPLAY_W / DISPLAY_H
+
+PHOTOS = DATA / "photos"
+THUMBS = DATA / "thumbs"
+MASTERS = DATA / "masters"
+PREVIEWS = DATA / "previews"
+META = DATA / "meta"
+TMP = DATA / "tmp"
+SYNC_REQUEST = DATA / "sync-request"
+POWER_REQUEST = DATA / "power-request"
+STATUS_FILE = USB_STATE / "status.json"
+SYNCED_LIST = USB_STATE / "synced.list"
+USB_IMAGE = USB_STATE / "usb.img"
+
+# The library must fit on the FAT32 image, which loses a little to its own tables.
+LIMIT = int(IMAGE_SIZE_MB * MIB * 0.97) - 16 * MIB
+MIN_FREE_BYTES = 200 * MIB
+
+# Masters keep some resolution in reserve so a zoomed-in crop is still sharp.
+MASTER_EDGE = max(DISPLAY_W, DISPLAY_H) * 3 // 2
+PREVIEW_EDGE = 1600  # what the framing editor shows in the browser
+THUMB_EDGE = 480
+MAX_ZOOM = 8.0
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}\.jpg$")
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+REQUEST_STALL_SECONDS = 45
+SYNC_STUCK_SECONDS = 30 * 60
+
+Image.MAX_IMAGE_PIXELS = 150_000_000
+# Memory is the scarce thing on a 1 GB Pi: a decoded picture takes 3 bytes per
+# pixel. JPEGs can be decoded at a half, quarter or eighth of their size, and
+# above FULL_DECODE_PIXELS they are, even if that leaves less detail in reserve
+# for zooming in. Other formats must be loaded whole, so they are capped.
+FULL_DECODE_PIXELS = 40_000_000
+MAX_UNSCALED_PIXELS = 60_000_000
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = 200 * MIB
+
+# Decoding a phone photo takes ~150 MB. One at a time keeps a 1 GB Pi comfortable.
+PROCESS_LOCK = threading.Lock()
+
+
+class BadImage(Exception):
+    pass
+
+
+class DriveFull(Exception):
+    pass
+
+
+# --- Pictures ----------------------------------------------------------------
+
+
+def to_srgb(im):
+    """Flatten transparency and convert wide-gamut (e.g. iPhone P3) pixels to sRGB."""
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
+        rgba = im.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, (0, 0, 0))
+        flat.paste(rgba, mask=rgba.getchannel("A"))
+        flat.info["icc_profile"] = im.info.get("icc_profile")
+        im = flat
+    icc = im.info.get("icc_profile")
+    if icc and im.mode in ("RGB", "CMYK", "L"):
+        try:
+            from PIL import ImageCms
+
+            src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            srgb = ImageCms.createProfile("sRGB")
+            if im.mode == "RGB":
+                ImageCms.profileToProfile(im, src, srgb, inPlace=True)  # no second copy
+            else:
+                im = ImageCms.profileToProfile(im, src, srgb, outputMode="RGB")
+        except Exception:
+            pass  # unreadable profile: keep the pixels as they are
+    return im if im.mode == "RGB" else im.convert("RGB")
+
+
+def load_master(stream, filename=""):
+    """Read an incoming picture as an upright sRGB image no larger than MASTER_EDGE."""
+    try:
+        with Image.open(stream) as src:
+            if src.format == "JPEG":
+                # Ask the decoder for the smallest version that is still at least
+                # `edge` on its long side.
+                big = src.width * src.height > FULL_DECODE_PIXELS
+                edge = max(DISPLAY_W, DISPLAY_H) if big else MASTER_EDGE
+                scale = edge / max(src.size)
+                src.draft("RGB", (int(src.width * scale), int(src.height * scale)))
+            elif src.width * src.height > MAX_UNSCALED_PIXELS:
+                raise BadImage("That picture is too large for this Pi to convert")
+            # Shrink before anything else, so every later step works on less.
+            src.thumbnail((MASTER_EDGE, MASTER_EDGE), Image.LANCZOS)  # only ever shrinks
+            im = to_srgb(ImageOps.exif_transpose(src))
+    except BadImage:
+        raise
+    except Exception as exc:
+        if not HEIC and filename.lower().endswith((".heic", ".heif")):
+            raise BadImage(
+                "HEIC photos are not supported on this Pi. Export as JPEG first."
+            ) from exc
+        raise BadImage("Could not read this file as an image") from exc
+    if min(im.size) < 16:
+        raise BadImage("That picture is too small to use")
+    return im
+
+
+def encode(im, quality):
+    # Baseline (not progressive) JPEG: the format Samsung TVs read most reliably.
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=quality, progressive=False)
+    return out.getvalue()
+
+
+def shrunk(im, edge, quality):
+    small = im.copy()
+    small.thumbnail((edge, edge))
+    return encode(small, quality)
+
+
+# --- Framing -----------------------------------------------------------------
+#
+# A frame says which part of the master the display shows:
+#   zoom   1.0 = the picture just covers the screen ("fill"). Smaller values
+#          zoom out until the whole picture is visible, with background colour
+#          on two sides; larger values zoom in.
+#   cx, cy the point of the picture (0..1) at the centre of the screen
+#   bg     background colour for any part of the screen the picture leaves bare
+# The browser's framing editor uses the same arithmetic (see app.js).
+
+
+def view_size(aspect, zoom):
+    """Width and height of the visible window, as fractions of the picture."""
+    return (
+        min(1.0, DISPLAY_ASPECT / aspect) / zoom,
+        min(1.0, aspect / DISPLAY_ASPECT) / zoom,
+    )
+
+
+def number(value, default):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
+def normalize_frame(raw, size):
+    raw = raw if isinstance(raw, dict) else {}
+    aspect = size[0] / size[1]
+    whole = min(DISPLAY_ASPECT / aspect, aspect / DISPLAY_ASPECT)  # zoom showing everything
+    zoom = whole if raw.get("mode") == "fit" else number(raw.get("zoom"), 1.0)
+    zoom = min(max(zoom, whole), MAX_ZOOM)
+    view_w, view_h = view_size(aspect, zoom)
+
+    def centre(value, view):
+        # An axis the picture does not cover is always centred.
+        if view >= 1:
+            return 0.5
+        return min(max(number(value, 0.5), view / 2), 1 - view / 2)
+
+    bg = raw.get("bg")
+    return {
+        "cx": centre(raw.get("cx"), view_w),
+        "cy": centre(raw.get("cy"), view_h),
+        "zoom": zoom,
+        "bg": bg if isinstance(bg, str) and COLOR_RE.match(bg) else "#000000",
+    }
+
+
+def render(im, frame):
+    """The master as the display will show it: exactly DISPLAY_W x DISPLAY_H."""
+    width, height = im.size
+    view_w, view_h = view_size(width / height, frame["zoom"])
+    x0, y0 = frame["cx"] - view_w / 2, frame["cy"] - view_h / 2
+    left, right = max(0.0, x0), min(1.0, x0 + view_w)
+    top, bottom = max(0.0, y0), min(1.0, y0 + view_h)
+
+    dx0 = round((left - x0) / view_w * DISPLAY_W)
+    dx1 = max(dx0 + 1, round((right - x0) / view_w * DISPLAY_W))
+    dy0 = round((top - y0) / view_h * DISPLAY_H)
+    dy1 = max(dy0 + 1, round((bottom - y0) / view_h * DISPLAY_H))
+
+    # Crop and resample in one step, straight from the master's pixels.
+    piece = im.resize(
+        (dx1 - dx0, dy1 - dy0),
+        Image.LANCZOS,
+        box=(left * width, top * height, right * width, bottom * height),
+    )
+    if piece.size == (DISPLAY_W, DISPLAY_H):
+        return piece
+    canvas = Image.new("RGB", (DISPLAY_W, DISPLAY_H), frame["bg"])
+    canvas.paste(piece, (dx0, dy0))
+    return canvas
+
+
+# --- Library -----------------------------------------------------------------
+
+
+def atomic_write(path, data):
+    """Write via a temp file so the sync helper never sees a half-written photo."""
+    fd, tmp = tempfile.mkstemp(dir=TMP)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def remove(path):
+    try:
+        path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def library():
+    items = []
+    with os.scandir(PHOTOS) as entries:
+        for entry in entries:
+            if NAME_RE.match(entry.name) and entry.is_file(follow_symlinks=False):
+                st = entry.stat(follow_symlinks=False)
+                items.append({"name": entry.name, "size": st.st_size, "mtime": st.st_mtime})
+    items.sort(key=lambda p: (-p["mtime"], p["name"]))
+    return items
+
+
+def read_meta(name):
+    """Framing and master of a photo, or None for one copied in by hand."""
+    try:
+        meta = json.loads((META / f"{name}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    master = meta.get("master") if isinstance(meta, dict) else None
+    if not isinstance(master, str) or not NAME_RE.match(master) or not (MASTERS / master).is_file():
+        return None
+    return meta
+
+
+def enough_room(incoming):
+    """Is there SD card space for `incoming` more bytes?
+
+    The drive image may not have claimed its full size yet, so keep that back.
+    """
+    try:
+        claimed = USB_IMAGE.stat().st_blocks * 512
+    except OSError:
+        claimed = 0
+    reserved = max(0, IMAGE_SIZE_MB * MIB - claimed)
+    return shutil.disk_usage(DATA).free - reserved - incoming > MIN_FREE_BYTES
+
+
+def label_stem(label):
+    ascii_label = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode()
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", ascii_label).strip("-")[:60].strip("-")
+    return stem or "photo"
+
+
+def digest(data):
+    return hashlib.sha1(data).hexdigest()[:8]
+
+
+def write_photo(im, stem, frame, master_name, master_bytes=None, replacing=None):
+    """Render `im` with `frame` and store it. Returns (name, was_already_there).
+
+    The name contains a hash of the rendered pixels, so a re-framed photo gets a
+    new name and the TV's drive sees it as a different file.
+    """
+    shown = render(im, frame)
+    data = encode(shown, 90)
+    name = f"{stem}-{digest(data)}.jpg"
+    duplicate = (PHOTOS / name).exists()
+    if not duplicate:
+        used = sum(p["size"] for p in library() if p["name"] != replacing)
+        if used + len(data) > LIMIT:
+            raise DriveFull("The drive is full. Delete some photos first.")
+    if not enough_room(len(data) + len(master_bytes or b"")):
+        raise DriveFull("The Pi's SD card is full. Delete some photos first.")
+
+    if master_bytes is not None and not (MASTERS / master_name).exists():
+        atomic_write(MASTERS / master_name, master_bytes)
+        atomic_write(PREVIEWS / master_name, shrunk(im, PREVIEW_EDGE, 82))
+    atomic_write(PHOTOS / name, data)
+    atomic_write(THUMBS / name, shrunk(shown, THUMB_EDGE, 80))
+    meta = {"master": master_name, "width": im.width, "height": im.height, **frame}
+    atomic_write(META / f"{name}.json", json.dumps(meta).encode())
+    return name, duplicate
+
+
+def add_picture(im, label, raw_frame):
+    """Add a newly arrived picture to the library."""
+    stem = label_stem(label)
+    master_bytes = encode(im, 92)
+    master_name = f"{stem}-{digest(master_bytes)}.jpg"
+    frame = normalize_frame(raw_frame, im.size)
+    return write_photo(im, stem, frame, master_name, master_bytes)
+
+
+def delete_photo(name):
+    meta = read_meta(name)
+    removed = remove(PHOTOS / name)
+    remove(THUMBS / name)
+    remove(META / f"{name}.json")
+    if meta:
+        master = meta["master"]
+        still_used = any(
+            (read_meta(path.name[: -len(".json")]) or {}).get("master") == master
+            for path in META.glob("*.json")
+        )
+        if not still_used:
+            remove(MASTERS / master)
+            remove(PREVIEWS / master)
+    return removed
+
+
+def synced_files():
+    """What the helper last put on the drive: {name: size}."""
+    result = {}
+    try:
+        for line in SYNCED_LIST.read_text().splitlines():
+            name, _, size = line.partition("\t")
+            if name and size.isdigit():
+                result[name] = int(size)
+    except OSError:
+        pass
+    return result
+
+
+def mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def sync_status():
+    now = time.time()
+    try:
+        status = json.loads(STATUS_FILE.read_text())
+    except (OSError, ValueError):
+        status = {"state": "never", "message": ""}
+    status_time = mtime(STATUS_FILE)
+    request_time = mtime(SYNC_REQUEST)
+
+    if request_time > status_time:
+        # Requested, but the helper has not picked it up yet.
+        if now - request_time > REQUEST_STALL_SECONDS:
+            return {
+                "state": "error",
+                "message": "The sync service did not respond. On the Pi, check: "
+                "systemctl status framedrive-sync.path framedrive-sync.service",
+            }
+        return {"state": "syncing", "message": "Waiting for the sync service"}
+    if status.get("state") == "syncing" and now - status_time > SYNC_STUCK_SECONDS:
+        return {"state": "error", "message": "The last sync never finished. Try again."}
+    return {
+        "state": status.get("state", "never"),
+        "message": status.get("message", ""),
+        "at": status.get("at"),
+    }
+
+
+def tv_link():
+    """How the USB side looks from the Pi."""
+    states = []
+    for path in glob.glob("/sys/class/udc/*/state"):
+        try:
+            states.append(Path(path).read_text().strip())
+        except OSError:
+            pass
+    if not states:
+        return "unavailable"  # no USB device controller: wrong port/model or not rebooted
+    if not os.path.isdir("/sys/module/g_mass_storage"):
+        return "detached"
+    if "configured" in states:
+        return "connected"
+    if "suspended" in states:
+        return "asleep"
+    return "unplugged"
+
+
+# --- Web ---------------------------------------------------------------------
+
+
+@app.before_request
+def guard():
+    if PASSWORD:
+        auth = request.authorization
+        supplied = (auth.password or "") if auth else ""
+        if not hmac.compare_digest(supplied.encode(), PASSWORD.encode()):
+            return Response(
+                "Password required",
+                401,
+                {"WWW-Authenticate": 'Basic realm="FrameDrive", charset="UTF-8"'},
+            )
+    # Browsers cannot send this header cross-site without a CORS preflight, which
+    # we never approve, so another web page cannot delete or push photos for you.
+    if request.method not in ("GET", "HEAD") and request.headers.get("X-FrameDrive") != "1":
+        return jsonify(error="Missing X-FrameDrive header"), 403
+    return None
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify(error="That file is too large (200 MB limit)"), 413
+
+
+@app.errorhandler(BadImage)
+def bad_image(exc):
+    return jsonify(error=str(exc)), 415
+
+
+@app.errorhandler(DriveFull)
+def drive_full(exc):
+    return jsonify(error=str(exc)), 507
+
+
+@app.errorhandler(sources.SourceError)
+def source_error(exc):
+    return jsonify(error=str(exc)), 502
+
+
+@app.get("/")
+def index():
+    return app.send_static_file("index.html")
+
+
+@app.get("/api/state")
+def state():
+    photos = library()
+    on_drive = synced_files()
+    current = {p["name"]: p["size"] for p in photos}
+    for p in photos:
+        p["on_tv"] = on_drive.get(p["name"]) == p["size"]
+    return jsonify(
+        photos=photos,
+        used=sum(current.values()),
+        limit=LIMIT,
+        pending={
+            "add": sum(1 for p in photos if not p["on_tv"]),
+            "remove": sum(1 for name in on_drive if name not in current),
+        },
+        sync=sync_status(),
+        tv=tv_link(),
+        heic=HEIC,
+        display={"width": DISPLAY_W, "height": DISPLAY_H},
+    )
+
+
+def frame_from_form(text):
+    try:
+        return json.loads(text) if text else {}
+    except ValueError:
+        return {}
+
+
+@app.post("/api/upload")
+def upload():
+    upload_file = request.files.get("file")
+    if upload_file is None or not upload_file.filename:
+        return jsonify(error="No file was sent"), 400
+    with PROCESS_LOCK:
+        im = load_master(upload_file.stream, upload_file.filename)
+        name, duplicate = add_picture(
+            im, Path(upload_file.filename).stem, frame_from_form(request.form.get("frame"))
+        )
+    return jsonify(name=name, duplicate=duplicate)
+
+
+@app.get("/api/photo/<name>/frame")
+def get_frame(name):
+    """What the framing editor needs to show a photo."""
+    if not NAME_RE.match(name) or not (PHOTOS / name).is_file():
+        return jsonify(error="Not found"), 404
+    meta = read_meta(name)
+    if meta:
+        return jsonify(
+            image=f"/preview/{meta['master']}",
+            width=meta.get("width", 0),
+            height=meta.get("height", 0),
+            frame=normalize_frame(meta, (meta.get("width") or 1, meta.get("height") or 1)),
+        )
+    # Copied in by hand: the photo is its own master and has no framing yet.
+    try:
+        with Image.open(PHOTOS / name) as im:
+            width, height = im.size
+    except Exception:
+        return jsonify(error="Unreadable photo"), 404
+    return jsonify(image=f"/photo/{name}", width=width, height=height, frame=None)
+
+
+@app.post("/api/photo/<name>/frame")
+def set_frame(name):
+    """Render a photo again from its master with new framing."""
+    if not NAME_RE.match(name) or not (PHOTOS / name).is_file():
+        return jsonify(error="Not found"), 404
+    raw_frame = (request.get_json(silent=True) or {}).get("frame")
+    with PROCESS_LOCK:
+        meta = read_meta(name)
+        master_name = meta["master"] if meta else name
+        master_bytes = None if meta else (PHOTOS / name).read_bytes()
+        try:
+            with Image.open(MASTERS / master_name if meta else PHOTOS / name) as src:
+                src.load()
+                im = src if src.mode == "RGB" else src.convert("RGB")
+        except Exception as exc:
+            raise BadImage("This photo can no longer be read") from exc
+        stem = re.sub(r"-[0-9a-f]{8}$", "", name[: -len(".jpg")])
+        new_name, _ = write_photo(
+            im, stem, normalize_frame(raw_frame, im.size), master_name, master_bytes, replacing=name
+        )
+        if new_name != name:
+            remove(PHOTOS / name)
+            remove(THUMBS / name)
+            remove(META / f"{name}.json")
+    return jsonify(name=new_name)
+
+
+@app.post("/api/delete")
+def delete():
+    names = (request.get_json(silent=True) or {}).get("names")
+    if not isinstance(names, list) or not all(
+        isinstance(n, str) and NAME_RE.match(n) for n in names
+    ):
+        return jsonify(error="Expected a list of photo names"), 400
+    with PROCESS_LOCK:
+        removed = sum(delete_photo(name) for name in names)
+    return jsonify(removed=removed)
+
+
+@app.post("/api/sync")
+def sync():
+    if sync_status()["state"] == "syncing":
+        return jsonify(error="A sync is already running"), 409
+    atomic_write(SYNC_REQUEST, f"{time.time()}\n".encode())
+    return jsonify(ok=True)
+
+
+@app.post("/api/power")
+def power():
+    """Ask the root helper to shut the Pi down or restart it."""
+    action = (request.get_json(silent=True) or {}).get("action")
+    if action not in ("poweroff", "reboot"):
+        return jsonify(error="Unknown action"), 400
+    atomic_write(POWER_REQUEST, action.encode())
+    return jsonify(ok=True)
+
+
+@app.get("/photo/<name>")
+def photo(name):
+    if not NAME_RE.match(name):
+        return jsonify(error="Not found"), 404
+    return send_from_directory(PHOTOS, name, max_age=31536000)
+
+
+def derived(folder, source_folder, name, edge, quality):
+    """Serve a shrunken copy, making it first if it is missing."""
+    if not NAME_RE.match(name):
+        return jsonify(error="Not found"), 404
+    if not (folder / name).exists() and (source_folder / name).is_file():
+        with PROCESS_LOCK:
+            try:
+                with Image.open(source_folder / name) as im:
+                    im.draft("RGB", (edge, edge))
+                    atomic_write(folder / name, shrunk(im.convert("RGB"), edge, quality))
+            except Exception:
+                return jsonify(error="Unreadable photo"), 404
+    return send_from_directory(folder, name, max_age=31536000)
+
+
+@app.get("/thumb/<name>")
+def thumb(name):
+    return derived(THUMBS, PHOTOS, name, THUMB_EDGE, 80)
+
+
+@app.get("/preview/<name>")
+def preview(name):
+    return derived(PREVIEWS, MASTERS, name, PREVIEW_EDGE, 82)
+
+
+# --- Explore -----------------------------------------------------------------
+
+
+@app.get("/api/explore/sources")
+def explore_sources():
+    return jsonify(
+        sources=[
+            {
+                "id": key, "name": source["name"], "note": source["note"],
+                "feeds": [
+                    {"id": feed_id, "name": feed[0]}
+                    for feed_id, feed in source.get("feeds", {}).items()
+                ],
+            }
+            for key, source in sources.SOURCES.items()
+        ]
+    )
+
+
+def page_number():
+    page = request.args.get("page", "1")
+    return min(int(page), 40) if page.isdigit() and int(page) > 0 else 1
+
+
+@app.get("/api/explore/search")
+def explore_search():
+    query = " ".join(request.args.get("q", "").split())[:200]
+    if not query:
+        return jsonify(items=[], more=False)
+    items, more = sources.search(request.args.get("source", ""), query, page_number())
+    return jsonify(items=items, more=bool(more))
+
+
+@app.get("/api/explore/feed")
+def explore_feed():
+    """A stream of pictures to browse without searching."""
+    items, more = sources.feed(
+        request.args.get("source", ""), request.args.get("feed", ""), page_number()
+    )
+    return jsonify(items=items, more=bool(more))
+
+
+@app.get("/api/explore/aic-preview/<image_id>/<int:width>")
+def explore_aic_preview(image_id, width):
+    body, content_type = sources.aic_preview(image_id, width)
+    return Response(body, mimetype=content_type, headers={"Cache-Control": "max-age=604800"})
+
+
+@app.post("/api/explore/import")
+def explore_import():
+    """Download a picture from one of the open collections into the library."""
+    body = request.get_json(silent=True) or {}
+    found = sources.resolve(str(body.get("source", "")), str(body.get("id", "")))
+    # Some collections offer a smaller copy for when the original is more than
+    # the Pi can download or convert.
+    urls = [url for url in (found["url"], found.get("fallback")) if url]
+    for attempt, url in enumerate(urls):
+        with tempfile.TemporaryFile(dir=TMP) as downloaded:
+            try:
+                sources.download(url, downloaded)
+                downloaded.seek(0)
+                with PROCESS_LOCK:
+                    im = load_master(downloaded)
+                    label = " ".join(filter(None, [found.get("creator"), found.get("title")]))
+                    name, duplicate = add_picture(im, label, body.get("frame"))
+                break
+            except (sources.SourceError, BadImage):
+                if attempt == len(urls) - 1:
+                    raise
+    return jsonify(name=name, duplicate=duplicate)
+
+
+def main():
+    for folder in (PHOTOS, THUMBS, MASTERS, PREVIEWS, META, TMP):
+        folder.mkdir(parents=True, exist_ok=True)
+    for stale in TMP.iterdir():  # leftovers from a power cut mid-upload
+        if stale.is_file():
+            stale.unlink()
+    try:
+        from waitress import serve
+    except ImportError:
+        app.run(host="0.0.0.0", port=PORT, threaded=True)
+    else:
+        serve(app, host="0.0.0.0", port=PORT, threads=8, max_request_body_size=200 * MIB)
+
+
+if __name__ == "__main__":
+    main()

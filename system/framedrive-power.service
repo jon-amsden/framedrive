@@ -1,0 +1,8 @@
+[Unit]
+Description=FrameDrive: shut down or restart the Pi when asked from the web page
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/framedrive.conf
+ExecStart=/usr/local/sbin/framedrive-usb power

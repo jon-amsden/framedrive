@@ -1,0 +1,13 @@
+[Unit]
+Description=FrameDrive: present the photo drive to the TV over USB
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/framedrive.conf
+ExecStart=/usr/local/sbin/framedrive-usb attach
+ExecStop=/usr/local/sbin/framedrive-usb detach
+
+[Install]
+WantedBy=multi-user.target

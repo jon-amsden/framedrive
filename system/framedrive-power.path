@@ -1,0 +1,9 @@
+[Unit]
+Description=FrameDrive: watch for shut down / restart requests from the web page
+
+[Path]
+PathChanged=/var/lib/framedrive/power-request
+Unit=framedrive-power.service
+
+[Install]
+WantedBy=multi-user.target
