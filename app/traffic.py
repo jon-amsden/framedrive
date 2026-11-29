@@ -4,6 +4,7 @@ map at three scales.
 The roads are OpenStreetMap's, drawn like the bus map. The traffic is
 TomTom's: see-through tiles coloured by speed against free flow, laid on top.
 Needs FRAMEDRIVE_TOMTOM_KEY; without one the maps are drawn with no traffic.
+Road closures from closures.py, if any lists are set, are drawn over both.
 
 Privacy: the tiles asked for are always the same two blocks around the place
 rounded to a tenth of a degree, one covering the region and one the city, so
@@ -24,8 +25,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
+import closures
 import transit
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "traffic"
@@ -48,6 +50,7 @@ BLOCKS = {
     "city": {"zoom": 12, "across": 8, "down": 5, "least": 2, "widths": ((2, 6), (3, 10))},
 }
 VIEWS = ("region", "city", "closer")
+LISTED = 5  # how many closures the panel names, nearest first
 
 
 class TrafficError(Exception):
@@ -197,7 +200,8 @@ class Traffic:
         streets = self._roads(view, frame)
         transit.use_theme("dark")
         widths = ((1, 3), (2, 7), (3, 11)) if view == "closer" else BLOCKS[view]["widths"]
-        credit = "  ·  ".join(part for part in (CREDIT_TRAFFIC if KEY else "", CREDIT_ROADS if streets else "") if part)
+        credit = "  ·  ".join(part for part in (closures.CREDIT if closures.ENABLED else "", CREDIT_TRAFFIC if KEY else "",
+                                                CREDIT_ROADS if streets else "") if part)
         mark = (PLACE[0], PLACE[1], NAME) if view == "region" else None  # on the widest map, say where the city is
         base = transit.plain_map(frame, streets, credit, widths, mark, self._lakes() if view == "region" else ())
         if streets:
@@ -236,6 +240,110 @@ class Traffic:
         self.overlays[name] = (time.monotonic(), picture)
         return picture
 
+    # --- the closures on top
+
+    def _closures(self, image, view, frame, listed):
+        """Draw the road closures on a finished map: a pale line along each road closed or
+        narrowed now, a mark at the middle of each one in view, and a panel naming the nearest
+        few closed roads. Closures yet to begin get a grey mark and no line. The widest map
+        shows only the roads closed now, with no panel: it has no room for more."""
+        transit.use_theme("dark")
+        ink, soft, paper = transit.INK, transit.SOFT, transit.PAPER
+        u = frame.w / 3840
+        now = time.time()
+        home = self.home or PLACE
+
+        def far(closure):
+            lat, lon = closure["middle"]
+            return math.hypot((lat - home[0]) * 110.57, (lon - home[1]) * 111.32 * math.cos(math.radians(home[0])))
+
+        seen = []  # (closure, x, y, yet to begin): closed roads before narrowed ones, each nearest first
+        for closure in sorted(listed, key=lambda c: (c["kind"] == "narrowed", far(c))):
+            x, y = frame.xy(*closure["middle"])
+            later = closures.coming(closure, now)
+            if frame.inside(x, y) and (view != "region" or (closure["kind"] != "narrowed" and not later)):
+                seen.append((closure, x, y, later))
+        if not seen:
+            return
+        wide = {"region": 8, "city": 12, "closer": 16}[view] * u
+        lines = {True: [], False: []}  # narrowed or not
+        for closure, _, _, later in seen:
+            if not later:
+                lines[closure["kind"] == "narrowed"] += [[frame.xy(lat, lon) for lat, lon in path]
+                                                        for path in closure["paths"]]
+        if lines[True] or lines[False]:
+            transit._ink_layer(image, frame, lines[True] + lines[False], wide + 10 * u, paper)
+        for narrowed, width in ((False, wide), (True, wide * 0.4)):
+            if lines[narrowed]:
+                transit._ink_layer(image, frame, lines[narrowed], width, ink)
+
+        shut = [entry for entry in seen if entry[0]["kind"] != "narrowed"]
+        named = shut[:LISTED] if view != "region" else []
+        draw = ImageDraw.Draw(image)
+
+        def mark(x, y, r, closure, later, number=None):
+            solid = closure["kind"] != "narrowed" and not later
+            colour = soft if later else ink
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=colour if solid else paper,
+                         outline=paper if solid else colour, width=max(2, int(5 * u)))
+            if number:
+                draw.text((x, y), str(number), font=transit.font(r * 1.15), fill=paper if solid else colour, anchor="mm")
+
+        for number, (closure, x, y, later) in reversed(list(enumerate(seen, 1))):  # the nearest on top
+            if number <= len(named):
+                mark(x, y, (32 if view == "closer" else 28) * u, closure, later, number)
+            else:
+                mark(x, y, 13 * u, closure, later)
+        if not named:
+            return
+
+        # The panel, in the bus map's manner
+        pad, line = 56 * u, 124 * u
+        title_font, small, row_font = transit.font(92 * u), transit.font(42 * u), transit.font(50 * u)
+        more = " and ".join(part for part in (
+            f"{len(shut) - len(named)} more closed" if len(shut) > len(named) else "",
+            f"{len(seen) - len(shut)} with lanes reduced" if len(seen) > len(shut) else "") if part)
+        width, height = 1560 * u, pad * 2 + 130 * u + line * len(named) + (56 * u if more else 0) - 24 * u
+        # In the corner where it hides the fewest numbered marks, then the fewest plain ones.
+        # (Never the bottom right, where the credit is.)
+        edge, gap = 70 * u, 40 * u
+        corners = ((edge, edge), (edge, frame.h - edge - height), (frame.w - edge - width, edge))
+
+        def hidden(corner):
+            under = [place < len(named) for place, (_, x, y, _) in enumerate(seen)
+                     if corner[0] - gap < x < corner[0] + width + gap and corner[1] - gap < y < corner[1] + height + gap]
+            return sum(under), len(under)
+
+        x0, y0 = min(corners, key=hidden)
+        panel = Image.new("RGB", (int(width), int(height)), paper)
+        image.paste(Image.blend(image.crop((int(x0), int(y0), int(x0) + panel.width, int(y0) + panel.height)), panel, 0.93),
+                    (int(x0), int(y0)))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((x0, y0, x0 + width, y0 + height), outline=ink, width=int(4 * u))
+        y = y0 + pad
+        draw.text((x0 + pad, y), "Road closures", font=title_font, fill=ink)
+        draw.text((x0 + width - pad, y + 40 * u), "nearest first", font=small, fill=soft, anchor="ra")
+        y += 130 * u
+        left = x0 + pad + 100 * u
+        room = x0 + width - pad - left
+
+        def fit(text, face):
+            if draw.textlength(text, font=face) <= room:
+                return text
+            while text and draw.textlength(text.rstrip(" ,") + "…", font=face) > room:
+                text = text[:-1]
+            return text.rstrip(" ,") + "…"
+
+        for number, (closure, _, _, later) in enumerate(named, 1):
+            mark(x0 + pad + 36 * u, y + 36 * u, 36 * u, closure, later, number)
+            reason = closure["reason"] if closure["reason"].lower() not in ("", "other") else ""
+            when = closures.when_words(closure, now) + (f"  ·  {reason}" if reason else "")
+            draw.text((left, y + 10 * u), fit(closures.where_words(closure), row_font), font=row_font, fill=ink, anchor="lm")
+            draw.text((left, y + 68 * u), fit(when, small), font=small, fill=soft, anchor="lm")
+            y += line
+        if more:
+            draw.text((x0 + pad, y + 8 * u), f"and {more} on this map", font=small, fill=soft, anchor="lm")
+
     def picture(self, view):
         """The traffic map for a view as JPEG bytes."""
         if not ENABLED:
@@ -257,13 +365,18 @@ class Traffic:
                     layer = layer.filter(ImageFilter.MaxFilter(3 if view == "closer" else 5))
                     image = base.copy()
                     image.paste(layer, (0, 0), layer)
+            listed = closures.CLOSURES.current()
+            if listed:
+                if image is base:
+                    image = base.copy()
+                self._closures(image, view, frame, listed)
             data = transit.jpeg(image)
             if view in self.bases:  # a map still waiting for its streets is not worth keeping
                 self.drawn[view] = (time.monotonic(), data)
             return data
 
     def state(self):
-        return {"on": ENABLED, "key": bool(KEY), "problem": self.problem,
+        return {"on": ENABLED, "key": bool(KEY), "problem": self.problem, "closures": closures.CLOSURES.state(),
                 "waiting": [v for v in VIEWS if v not in self.streets and v in self.tried]}
 
 

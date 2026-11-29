@@ -172,6 +172,16 @@ if ! grep -q '^FRAMEDRIVE_TOMTOM_KEY=' /etc/framedrive.conf; then
 FRAMEDRIVE_TOMTOM_KEY=
 EOF
 fi
+if ! grep -q '^FRAMEDRIVE_CLOSURES=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# Optional: road closures on the Traffic screen. The addresses of the ArcGIS layers your
+# city publishes them on, in quotes, separated by spaces; and the credit to print for them.
+# The README shows how. Empty = none.
+FRAMEDRIVE_CLOSURES=
+FRAMEDRIVE_CLOSURES_CREDIT=
+EOF
+fi
 if ! grep -q '^FRAMEDRIVE_GOOGLE_KEY=' /etc/framedrive.conf; then
   cat >>/etc/framedrive.conf <<EOF
 

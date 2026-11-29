@@ -751,9 +751,12 @@ async function loadTraffic() {
   const message = $("traffic-message");
   const map = $("traffic-map");
   const about = (state && state.traffic) || {};
-  $("traffic-note").textContent = about.problem
+  const closures = about.closures || {};
+  const notes = [about.problem
     || (about.key === false ? "Roads only: the traffic colours need a TomTom key (FRAMEDRIVE_TOMTOM_KEY)."
-      : "Green is moving freely; yellow, orange and red are slower.");
+      : "Green is moving freely; yellow, orange and red are slower.")];
+  if (closures.on) notes.push(closures.problem || "Pale lines and marks are road closures.");
+  $("traffic-note").textContent = notes.join(" ");
   try {
     const reply = await fetch(`/traffic.jpg?view=${trafficView}&t=${Date.now()}`);
     if (!reply.ok) {

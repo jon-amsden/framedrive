@@ -19,7 +19,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 | **On the TV** | Everything in the TV's My Photos, wherever it came from: show one, or remove it |
 | **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
 | **Weather** | Now, the next day, the week, a radar loop, and any official alert in force |
-| **Traffic** | The roads coloured by how fast they are moving, at three scales |
+| **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
 | **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
 | **Pi** | The Pi's own temperature, load and memory, now and as graphs |
 
@@ -176,6 +176,34 @@ rounded to a tenth of a degree. The traffic asked of TomTom is always the same
 two blocks around that point, one for the region and one for the city; the
 closest view is cut out of the city block on the Pi, around the middle of your
 bus stops if you have set any. So TomTom learns the city, and nothing closer.
+
+### Road closures
+
+If your city or region publishes its road closures as an ArcGIS layer, the
+maps can show them. Put the layers' addresses in `FRAMEDRIVE_CLOSURES`, in
+quotes and separated by spaces, and who to credit in
+`FRAMEDRIVE_CLOSURES_CREDIT`. In `/etc/framedrive.conf`, with your own city's
+addresses in place of these made-up ones:
+
+```
+FRAMEDRIVE_CLOSURES="https://services.arcgis.com/EXAMPLE/arcgis/rest/services/Road_Closures/FeatureServer/0 https://maps.example.org/arcgis/rest/services/OpenData/MapServer/24"
+FRAMEDRIVE_CLOSURES_CREDIT="Closures: City of Example"
+```
+
+A layer's address ends in `FeatureServer/` or `MapServer/` and a number; your
+city's open data site lists it on the dataset's page. Add as many as you like:
+a city's and its region's, current closures and coming ones.
+
+A road closed now gets a pale line and a filled mark; one with lanes reduced,
+a thin line and a ring; one yet to begin, a grey mark. On the City and Closer
+maps a panel names the five nearest closed roads, with the day each ends or
+begins. The Region map shows only the roads closed now. Closed sidewalks and
+boulevards are left out. The lists are read every ten minutes, each one whole,
+so the publisher learns nothing about where you are.
+
+The layers are read by these field names: `STREET_NAME`, `STREET_FROM`,
+`STREET_TO`, `DATE_FROM`, `DATE_TO`, `STATUS`, `CLOSURE_TYPE` and `REASON`. A
+layer that names its fields differently will show nothing.
 
 ## Places
 
@@ -335,6 +363,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_GOOGLE_KEY` | Optional Google key for the [Places](#places) screen's hours. Empty: only the hours you type in. |
 | `FRAMEDRIVE_PLACES_NEAR` | Optional words added to a place's name when searching for it, such as your town. The weather name if unset. |
 | `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
+| `FRAMEDRIVE_CLOSURES`, `FRAMEDRIVE_CLOSURES_CREDIT` | The addresses of your city's [road closure](#road-closures) layers, separated by spaces, and the credit to print for them. Empty: no closures on the maps. |
 
 ## How it is put together
 
@@ -345,7 +374,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `sources.py` | | The collections in Explore |
 | `buses.py`, `transit.py` | | Fetch the timetable and live feeds, draw the bus map |
 | `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |
-| `traffic.py` | | Draw the traffic maps and fetch TomTom's traffic tiles for them |
+| `traffic.py`, `closures.py` | | Draw the traffic maps, fetch TomTom's traffic tiles and the city's road closures for them |
 | `health.py` | | Read the Pi's own sensors and keep their history |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
 | `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
