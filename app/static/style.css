@@ -317,16 +317,43 @@ html[data-tv] .grid { gap: 1.1rem; }
 .suggestions .note { margin-bottom: 0.5rem; }
 
 /* The on-screen keyboard, for typing a search with the remote. */
-.keys {
-  display: grid;
-  grid-template-columns: repeat(10, 1fr);
-  gap: 0.35rem;
-  max-width: 34rem;
+.keyboard {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
+  max-width: 52rem;
   margin: 0 0 0.9rem;
   padding: 0.6rem;
   border: 1px solid var(--line);
   background: var(--panel);
 }
+.keyboard[hidden] { display: none; }
+.keys {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 0.35rem;
+  flex: 0 1 34rem;
+}
+/* Ways to finish the search, to the right of the keys. */
+.key-words {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--line);
+}
+.key-words button {
+  padding: 0.35rem 0.6rem;
+  text-align: left;
+  background: var(--raised);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.key-words button:disabled { visibility: hidden; }
+.key-words .heading { margin: 0; color: var(--muted); font-size: 0.8rem; }
 .keys button { padding: 0.35rem 0; text-align: center; }
 .keys button:not(.primary) { background: var(--raised); }
 .keys .wide { grid-column: span 2; }

@@ -819,6 +819,18 @@ def explore_search():
     return jsonify(items=items, more=bool(more))
 
 
+@app.get("/api/explore/suggest")
+def explore_suggest():
+    """Ways to finish what has been typed, for the on-screen keyboard."""
+    prefix = " ".join(request.args.get("q", "").split())[:60]
+    if len(prefix) < 2:
+        return jsonify(words=[])
+    try:
+        return jsonify(words=sources.suggest(prefix))
+    except sources.SourceError:
+        return jsonify(words=[])  # suggestions are a nicety: no error to show
+
+
 @app.get("/api/explore/feed")
 def explore_feed():
     """A stream of pictures to browse without searching."""

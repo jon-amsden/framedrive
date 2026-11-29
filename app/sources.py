@@ -949,3 +949,27 @@ def resolve(source, item_id):
     if source not in SOURCES or not ID_PATTERNS[source].match(str(item_id)):
         raise SourceError("Unknown picture")
     return SOURCES[source]["resolve"](str(item_id))
+
+
+# --- Suggestions while typing --------------------------------------------------
+
+WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
+SUGGEST_LIMIT = 6
+
+
+def suggest(prefix):
+    """Words to finish a search with: Wikipedia article titles starting with
+    what has been typed, which covers artists, places and subjects."""
+    data = get_json(WIKIPEDIA_API, {
+        "action": "opensearch", "search": prefix, "limit": SUGGEST_LIMIT * 2,
+        "namespace": 0, "format": "json",
+    })
+    seen, words = set(), []
+    for title in data[1] if isinstance(data, list) and len(data) > 1 else []:
+        if not isinstance(title, str) or title.endswith("(disambiguation)") or title.startswith("List of"):
+            continue
+        title = re.sub(r"\s*\([^)]*\)$", "", title)  # "Hokum (film)" -> "Hokum"
+        if title.lower() not in seen:
+            seen.add(title.lower())
+            words.append(clean(title, 60))
+    return words[:SUGGEST_LIMIT]
