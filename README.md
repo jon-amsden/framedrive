@@ -361,6 +361,9 @@ press **Add to my photos**; or press **Add** on a tile to take it with the
 | The Met | Public-domain works | | Full original |
 | Cleveland Museum of Art | Open-access (CC0) works | | About 3400 px |
 | Internet Archive | A mixed bag of scans and photographs; many items have no usable picture | | Full original, up to 80 MB |
+| Getty Museum | Open-content (CC0) works from the J. Paul Getty Museum | | Full original up to 90 megapixels, scaled down to that beyond it |
+| National Gallery of Art | Open-access works from the National Gallery in Washington. The first search downloads the gallery's published catalogue (about 175 MB) and keeps an index of it, refreshed monthly. | Paintings | 4096 px on the long side (their server's limit) |
+| Smithsonian | CC0 works from the Smithsonian's art museums: American Art, Cooper Hewitt, the Freer and Sackler, the Hirshhorn, the Portrait Gallery, African Art. Needs a free key in `FRAMEDRIVE_SMITHSONIAN_KEY` from [api.data.gov](https://api.data.gov/signup/); without one a shared demo key allows only a few searches an hour. | | Full original |
 
 
 A collection with feeds shows one as soon as you select it, with no search

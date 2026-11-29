@@ -193,6 +193,14 @@ if ! grep -q '^FRAMEDRIVE_GOOGLE_KEY=' /etc/framedrive.conf; then
 FRAMEDRIVE_GOOGLE_KEY=
 EOF
 fi
+if ! grep -q '^FRAMEDRIVE_SMITHSONIAN_KEY=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# Optional: a free api.data.gov key (https://api.data.gov/signup/) for searching
+# the Smithsonian in Explore. Empty = a shared demo key, a few searches an hour.
+FRAMEDRIVE_SMITHSONIAN_KEY=
+EOF
+fi
 # Settings of the USB-drive version that nothing reads any more.
 sed -i -E '/^FRAMEDRIVE_(IMAGE_SIZE_MB|AUTO_IMPORT|BUS_EVERY|BUS_MINUTES)=/d' /etc/framedrive.conf
 

@@ -12,16 +12,22 @@ then checked against DOWNLOAD_HOSTS. That keeps the Pi from being talked into
 fetching arbitrary addresses on your network.
 """
 
+import csv
 import html
+import io
 import json
+import os
 import re
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 PAGE_SIZE = 24
 MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024
@@ -47,6 +53,10 @@ DOWNLOAD_HOSTS = {
     "cdn.esahubble.org",
     "cdn.esawebb.org",
     "cdn.eso.org",
+    "media.getty.edu",
+    "api.nga.gov",  # the National Gallery of Art's image server
+    "ids.si.edu",  # the Smithsonian's, which redirects to their storage below
+    "smithsonian-open-access.s3-us-west-2.amazonaws.com",
 }
 DOWNLOAD_HOST_SUFFIXES = (".archive.org",)  # archive.org redirects to storage nodes
 
@@ -849,6 +859,349 @@ def telescope(source, name, note):
     }
 
 
+# --- Image servers that size pictures on request (IIIF) -------------------------
+
+# Past this many pixels a full-size picture is more than the Pi wants to
+# download and convert, so ask the server for a smaller copy instead.
+IIIF_FULL_PIXELS = 90_000_000
+
+
+def iiif_size(width, height):
+    """(region size for the address, width, height) of the copy to download."""
+    if not width or not height or width * height <= IIIF_FULL_PIXELS:
+        return "max", width, height
+    scale = (IIIF_FULL_PIXELS / (width * height)) ** 0.5
+    width, height = int(width * scale), int(height * scale)
+    return f"{width},", width, height
+
+
+# --- J. Paul Getty Museum -------------------------------------------------------
+
+# The search behind the museum's own collection pages. Getty publishes no
+# other keyword search; each work's picture is described by a IIIF manifest.
+GETTY_SEARCH = "https://www.getty.edu/art/collection/api/search"
+GETTY_MANIFEST = "https://media.getty.edu/iiif/manifest/3"
+GETTY_IMAGE = re.compile(r"^https://media\.getty\.edu/iiif/image/[0-9a-f-]{36}$")
+GETTY_UUID = re.compile(r"/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+CC0 = "creativecommons.org/publicdomain/zero/"
+
+
+def iiif_text(value):
+    """The English (or first) text of a IIIF language map."""
+    if isinstance(value, dict):
+        value = value.get("en") or next(iter(value.values()), "")
+    return clean(value, 200)
+
+
+def getty_manifest(manifest_id):
+    """What FrameDrive needs from a work's manifest, or None if there is no
+    open-content picture."""
+    try:
+        data = get_json(f"{GETTY_MANIFEST}/{manifest_id}")
+    except SourceError:
+        return None
+    if CC0 not in str(data.get("rights") or ""):
+        return None
+    try:
+        body = data["items"][0]["items"][0]["items"][0]["body"]
+        service = body["service"][0]["id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not GETTY_IMAGE.match(service):
+        return None
+    meta = {iiif_text(m.get("label")): iiif_text(m.get("value")) for m in data.get("metadata") or []}
+    return {
+        "image": service, "title": iiif_text(data.get("label")),
+        # "Vincent van Gogh (Dutch, 1853 - 1890)" -> "Vincent van Gogh"
+        "creator": re.sub(r"\s*\(.*\)$", "", meta.get("Artist/Maker", "")),
+        "width": int(body.get("width") or 0), "height": int(body.get("height") or 0),
+        "page": next((h.get("id") for h in data.get("homepage") or []), ""),
+    }
+
+
+def getty_search(query, page):
+    start = (page - 1) * PAGE_SIZE
+    data = get_json(GETTY_SEARCH, {
+        "q": query, "open_content": "true", "images": "true", "size": PAGE_SIZE, "from": start,
+    })
+    found = []
+    for art in data.get("data") or []:
+        manifest = (art.get("manifest") or {})
+        uuid = GETTY_UUID.search(str(manifest.get("url") or ""))
+        if uuid and CC0 in str(manifest.get("license") or ""):
+            found.append((uuid.group(1), art))
+    # The search gives no picture sizes, so each work's manifest is a second request.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        works = list(pool.map(getty_manifest, [manifest_id for manifest_id, _ in found]))
+    items = []
+    for (manifest_id, art), work in zip(found, works):
+        if not work:
+            continue
+        _, width, height = iiif_size(work["width"], work["height"])
+        items.append(item(
+            "getty", manifest_id, work["title"] or art.get("primary_name"),
+            creator=work["creator"], date=art.get("date_created"),
+            thumb=f"{work['image']}/full/!400,400/0/default.jpg",
+            preview=f"{work['image']}/full/!1280,1280/0/default.jpg",
+            width=width, height=height, license="CC0", page=work["page"],
+        ))
+    return items, start + PAGE_SIZE < (data.get("total") or 0)
+
+
+def getty_resolve(item_id):
+    work = getty_manifest(item_id)
+    if not work:
+        raise SourceError("The Getty does not offer a download for that work")
+    size, _, _ = iiif_size(work["width"], work["height"])
+    return {
+        "url": f"{work['image']}/full/{size}/0/default.jpg",
+        "fallback": f"{work['image']}/full/{TARGET_WIDTH},/0/default.jpg",
+        "title": work["title"], "creator": work["creator"],
+    }
+
+
+# --- National Gallery of Art, Washington ----------------------------------------
+
+# The gallery has no search API that answers scripts (its website sits behind a
+# browser check), but it publishes its whole catalogue as CSV files on GitHub.
+# The Pi downloads them (about 175 MB) and keeps a small index of the
+# open-access pictures, rebuilt once a month.
+NGA_CSV = "https://raw.githubusercontent.com/NationalGalleryOfArt/opendata/main/data"
+NGA_IIIF = "https://api.nga.gov/iiif"
+NGA_INDEX = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "nga" / "index.json"
+NGA_REFRESH_SECONDS = 30 * 24 * 3600
+NGA_LONG_EDGE = 4096  # their server hands out no bigger, whatever the original's size
+NGA_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_nga = {"works": None, "by_id": {}, "loaded": 0.0, "building": False, "problem": ""}
+_nga_lock = threading.Lock()
+
+
+def folded(text):
+    """Lower case without accents, for matching typed words ("Cezanne" finds Cézanne)."""
+    text = unicodedata.normalize("NFKD", str(text or "").casefold())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def nga_rows(name):
+    """Stream the rows of one of the catalogue's CSV files."""
+    request = urllib.request.Request(f"{NGA_CSV}/{name}", headers=HEADERS)
+    response = urllib.request.urlopen(request, timeout=60)
+    return response, csv.DictReader(io.TextIOWrapper(response, encoding="utf-8", newline=""))
+
+
+def nga_build():
+    """Download the catalogue and write the index. Runs in its own thread."""
+    try:
+        csv.field_size_limit(16 * 1024 * 1024)  # some provenance texts are long
+        images = {}
+        response, rows = nga_rows("published_images.csv")
+        with response:
+            for row in rows:
+                if (
+                    row.get("openaccess") == "1" and row.get("viewtype") == "primary"
+                    and not row.get("maxpixels")  # a size cap marks a restricted picture
+                    and NGA_UUID.match(row.get("uuid") or "")
+                ):
+                    key = row.get("depictstmsobjectid") or ""
+                    seq = int(row.get("sequence") or 0)
+                    if key and (key not in images or seq < images[key][0]):
+                        images[key] = (seq, row["uuid"], int(row.get("width") or 0),
+                                       int(row.get("height") or 0))
+        works = []
+        response, rows = nga_rows("objects.csv")
+        with response:
+            for row in rows:
+                found = images.get(row.get("objectid") or "")
+                if found and found[2] and found[3]:
+                    works.append([
+                        int(row["objectid"]), found[1], found[2], found[3],
+                        clean(row.get("title"), 200), clean(row.get("attribution"), 120),
+                        clean(row.get("displaydate"), 40), clean(row.get("classification"), 40),
+                    ])
+        if not works:
+            raise SourceError("The catalogue had no open-access pictures in it")
+        # Paintings first, then the largest pictures.
+        works.sort(key=lambda w: (w[7] != "Painting", -w[2] * w[3]))
+        NGA_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        partial = NGA_INDEX.with_suffix(".part")
+        partial.write_text(json.dumps(works, ensure_ascii=False))
+        partial.replace(NGA_INDEX)
+        with _nga_lock:
+            _nga.update(works=None, problem="")  # load the new index on next use
+    except (OSError, ValueError, KeyError, csv.Error, SourceError) as exc:
+        with _nga_lock:
+            _nga["problem"] = str(exc) or exc.__class__.__name__
+    finally:
+        with _nga_lock:
+            _nga["building"] = False
+
+
+def nga_works():
+    """The index as a list, starting a rebuild when it is missing or a month old."""
+    with _nga_lock:
+        try:
+            modified = NGA_INDEX.stat().st_mtime
+        except OSError:
+            modified = 0
+        stale = time.time() - modified > NGA_REFRESH_SECONDS
+        if stale and not _nga["building"]:
+            _nga["building"] = True
+            threading.Thread(target=nga_build, name="nga-index", daemon=True).start()
+        if modified and (_nga["works"] is None or _nga["loaded"] != modified):
+            try:
+                works = json.loads(NGA_INDEX.read_text())
+                _nga.update(
+                    works=[w + [folded(f"{w[4]} {w[5]}")] for w in works],
+                    by_id={w[0]: w for w in works}, loaded=modified,
+                )
+            except (OSError, ValueError):
+                _nga["works"] = None
+        if _nga["works"] is not None:
+            return _nga["works"]
+        if _nga["building"]:
+            raise SourceError(
+                "Fetching the National Gallery's catalogue for the first time (about 175 MB). "
+                "Try again in a few minutes."
+            )
+        raise SourceError(f"The National Gallery's catalogue could not be fetched: {_nga['problem']}")
+
+
+def nga_size(width, height):
+    """The size of the copy the gallery's server will hand out."""
+    scale = min(1, NGA_LONG_EDGE / max(width, height, 1))
+    return round(width * scale), round(height * scale)
+
+
+def nga_item(work):
+    object_id, uuid, width, height, title, creator, date, _ = work[:8]
+    width, height = nga_size(width, height)
+    return item(
+        "nga", object_id, title, creator=creator, date=date,
+        thumb=f"{NGA_IIIF}/{uuid}/full/!400,400/0/default.jpg",
+        preview=f"{NGA_IIIF}/{uuid}/full/!1280,1280/0/default.jpg",
+        width=width, height=height, license="CC0",
+        page=f"https://www.nga.gov/collection/art-object-page.{object_id}.html",
+    )
+
+
+def nga_page(works, page):
+    start = (page - 1) * PAGE_SIZE
+    return [nga_item(w) for w in works[start:start + PAGE_SIZE]], start + PAGE_SIZE < len(works)
+
+
+def nga_search(query, page):
+    words = folded(query).split()
+    return nga_page([w for w in nga_works() if all(word in w[8] for word in words)], page)
+
+
+def nga_paintings(page):
+    return nga_page([w for w in nga_works() if w[7] == "Painting"], page)
+
+
+def nga_resolve(item_id):
+    nga_works()
+    work = _nga["by_id"].get(int(item_id))
+    if not work:
+        raise SourceError("The National Gallery does not offer a download for that work")
+    return {
+        "url": f"{NGA_IIIF}/{work[1]}/full/!{NGA_LONG_EDGE},{NGA_LONG_EDGE}/0/default.jpg",
+        "title": work[4], "creator": work[5],
+    }
+
+
+# --- Smithsonian Open Access ------------------------------------------------------
+
+SI_API = "https://api.si.edu/openaccess/api/v1.0"
+# A free key from https://api.data.gov/signup/. Without one, the shared demo
+# key allows only a handful of requests an hour.
+SI_KEY = (os.environ.get("FRAMEDRIVE_SMITHSONIAN_KEY") or "").strip() or "DEMO_KEY"
+# The art museums, so a search is not mostly specimens and archive folders:
+# American Art, Cooper Hewitt (design), the Freer and Sackler (Asian art), the
+# Hirshhorn, the Portrait Gallery and African Art.
+SI_ART = "SAAM OR CHNDM OR FSG OR HMSG OR NPG OR NMAfA"
+SI_IDS = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def si_get(path, params):
+    try:
+        return get_json(f"{SI_API}/{path}", {**params, "api_key": SI_KEY})
+    except SourceError as exc:
+        if "(429)" in str(exc) or "(403)" in str(exc):
+            raise SourceError(
+                "The Smithsonian's request limit is used up. A free key in "
+                "FRAMEDRIVE_SMITHSONIAN_KEY raises it."
+                if SI_KEY == "DEMO_KEY" else "The Smithsonian refused FrameDrive's key"
+            ) from exc
+        raise
+
+
+def si_picture(record):
+    """(ids id, download url, width, height) of a record's first CC0 picture."""
+    media = (((record.get("content") or {}).get("descriptiveNonRepeating") or {})
+             .get("online_media") or {}).get("media") or []
+    for entry in media:
+        ids = str(entry.get("idsId") or "")
+        if entry.get("type") != "Images" or (entry.get("usage") or {}).get("access") != "CC0":
+            continue
+        if not SI_IDS.match(ids):
+            continue
+        full = next((r for r in entry.get("resources") or []
+                     if r.get("label") == "High-resolution JPEG" and r.get("url")), None)
+        if full:
+            return ids, full["url"], int(full.get("width") or 0), int(full.get("height") or 0)
+        return ids, f"https://ids.si.edu/ids/download?id={ids}", int(entry.get("width") or 0), \
+            int(entry.get("height") or 0)
+    return None
+
+
+def si_freetext(record, field):
+    entries = ((record.get("content") or {}).get("freetext") or {}).get(field) or []
+    return entries[0].get("content", "") if entries and isinstance(entries[0], dict) else ""
+
+
+def si_search(query, page):
+    start = (page - 1) * PAGE_SIZE
+    data = si_get("search", {
+        "q": f'({query}) AND online_media_type:"Images" AND media_usage:"CC0" '
+             f"AND unit_code:({SI_ART})",
+        "rows": PAGE_SIZE, "start": start,
+    }).get("response") or {}
+    items = []
+    for record in data.get("rows") or []:
+        picture = si_picture(record)
+        record_id = str(record.get("url") or "")
+        if not picture or not ID_PATTERNS["smithsonian"].match(record_id):
+            continue
+        ids, _, width, height = picture
+        described = (record.get("content") or {}).get("descriptiveNonRepeating") or {}
+        # "Katsushika Hokusai, 1760 – 1849" -> "Katsushika Hokusai"
+        creator = re.sub(r",\s*(born|died|active|ca\.|c\.)?\s*\d.*$", "",
+                         si_freetext(record, "name"))
+        items.append(item(
+            "smithsonian", record_id, record.get("title"),
+            creator=creator, date=si_freetext(record, "date"),
+            thumb=f"https://ids.si.edu/ids/deliveryService?id={ids}&max=400",
+            preview=f"https://ids.si.edu/ids/deliveryService?id={ids}&max=1280",
+            width=width, height=height, license="CC0",
+            page=described.get("record_link") or "",
+        ))
+    return items, start + PAGE_SIZE < (data.get("rowCount") or 0)
+
+
+def si_resolve(item_id):
+    record = si_get(f"content/{item_id}", {}).get("response") or {}
+    picture = si_picture(record)
+    if not picture:
+        raise SourceError("The Smithsonian does not offer a download for that work")
+    ids, url, _, _ = picture
+    creator = re.sub(r",\s*(born|died|active|ca\.|c\.)?\s*\d.*$", "", si_freetext(record, "name"))
+    return {
+        "url": url,
+        "fallback": f"https://ids.si.edu/ids/deliveryService?id={ids}&max={TARGET_WIDTH}",
+        "title": record.get("title"), "creator": creator,
+    }
+
+
 # --- Registry ----------------------------------------------------------------
 
 SOURCES = {
@@ -914,6 +1267,22 @@ SOURCES = {
         "note": "A very mixed bag of scans and photographs; quality varies.",
         "search": ia_search, "resolve": ia_resolve,
     },
+    "getty": {
+        "name": "Getty Museum",
+        "note": "Open-content (CC0) works from the J. Paul Getty Museum, at full size.",
+        "search": getty_search, "resolve": getty_resolve,
+    },
+    "nga": {
+        "name": "National Gallery of Art",
+        "note": "Open-access works from the National Gallery in Washington.",
+        "search": nga_search, "resolve": nga_resolve,
+        "feeds": {"paintings": ("Paintings", nga_paintings)},
+    },
+    "smithsonian": {
+        "name": "Smithsonian",
+        "note": "CC0 works from the Smithsonian's art museums: American art, Asian art, design.",
+        "search": si_search, "resolve": si_resolve,
+    },
 }
 
 NASA_LIBRARY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,149}$")
@@ -929,6 +1298,9 @@ ID_PATTERNS = {
     "met": re.compile(r"^\d{1,12}$"),
     "cleveland": re.compile(r"^\d{1,12}$"),
     "archive": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"),
+    "getty": re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+    "nga": re.compile(r"^\d{1,12}$"),
+    "smithsonian": re.compile(r"^edanmdm:[A-Za-z0-9_.-]{1,120}$"),
 }
 
 
