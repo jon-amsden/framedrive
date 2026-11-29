@@ -730,11 +730,81 @@ async function loadWeather() {
   if (currentView === "weather") weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
 }
 
+// Inside, from the thermostat: only what it reports, read every 30 seconds by the Pi.
+const INDOOR_EVERY = 30000;
+let indoorTimer = null;
+
+function minutesLabel(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+}
+
+function paintIndoor(t) {
+  const deg = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
+  const whole = (v) => `${Math.round(v)}°`;
+  let setting;
+  if (t.mode === "off") setting = "Heating and cooling off";
+  else if (t.mode === "auto") setting = `Heat to ${whole(t.heat_at)}, cool above ${whole(t.cool_at)}`;
+  else setting = `${t.mode === "cool" ? "Cool" : "Heat"} to ${whole(t.target)}`;
+  if (t.comfort) setting += ` · ${t.comfort}`;
+  const running = { heating: "Heating now", cooling: "Cooling now" }[t.state];
+  const lines = [`<b class="label">Inside</b>`, `<b class="inside">${deg(t.temp)}</b>`,
+    `<span>${setting}</span>`,
+    running ? `<b class="running">${running}</b>` : `<span>Idle${t.humidity != null ? ` · Humidity ${Math.round(t.humidity)}%` : ""}</span>`];
+  if (running && t.humidity != null) lines.push(`<span>Humidity ${Math.round(t.humidity)}%</span>`);
+  for (const room of t.rooms) {
+    const span = document.createElement("span");
+    span.textContent = `${room.name} ${deg(room.temp)}${room.occupied ? ", someone there" : ""}${room.battery_low ? ", battery low" : ""}`;
+    lines.push(span.outerHTML);
+  }
+  const used = [];
+  if (t.today.heating_min || t.mode === "heat" || t.mode === "auto") used.push(`Heat on ${minutesLabel(t.today.heating_min)}`);
+  if (t.today.cooling_min || t.mode === "cool") used.push(`Cooling on ${minutesLabel(t.today.cooling_min)}`);
+  if (used.length) {
+    lines.push(`<span>${used.join(", ")} today</span>`);
+    if (t.today.since) {
+      const clock = new Date(t.today.since * 1000).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+      lines.push(`<span>(counted since ${clock})</span>`);
+    }
+  }
+  $("indoor").innerHTML = lines.join("");
+  // ecobee's own note; its all-clear ("no pending alerts or reminders") is left out.
+  if (t.message && !/no pending alerts/i.test(t.message)) {
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent = t.message;
+    $("indoor").append(note);
+  }
+  $("indoor").hidden = false;
+}
+
+async function loadIndoor() {
+  clearTimeout(indoorTimer);
+  if (currentView !== "weather") return;
+  if (!state) {  // the page's settings have not arrived yet
+    indoorTimer = setTimeout(loadIndoor, 1000);
+    return;
+  }
+  if (!state.thermostat) return;
+  try {
+    paintIndoor(await api("/api/thermostat"));
+  } catch (error) {
+    $("indoor").innerHTML = `<b class="label">Inside</b><span></span>`;
+    $("indoor").querySelector("span").textContent = error.message;
+    $("indoor").hidden = false;
+  }
+  if (currentView === "weather") indoorTimer = setTimeout(loadIndoor, INDOOR_EVERY);
+}
+
 function showWeather(on) {
   clearTimeout(weatherTimer);
+  clearTimeout(indoorTimer);
   clearTimeout(radar.timer);
   radar.timer = null;
-  if (on) loadWeather();
+  if (on) {
+    loadWeather();
+    loadIndoor();
+  }
 }
 
 // ---------------------------------------------------------------------------

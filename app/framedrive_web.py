@@ -36,6 +36,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from PIL import Image, ImageOps
 
 import buses
+import ecobee
 import health
 import places
 import radar
@@ -482,6 +483,7 @@ def state():
         tv=tvart.TELEVISION.summary(),
         buses=buses.ENABLED,
         weather=weather.ENABLED,
+        thermostat=ecobee.ENABLED,
         traffic=traffic.TRAFFIC.state(),
         alerts=[{"name": a["name"], "colour": a["colour"]} for a in weather.alerts()],
         heic=HEIC,
@@ -665,6 +667,14 @@ def weather_now():
     try:
         return jsonify({**weather.forecast(), "alerts": weather.alerts(), "radar": radar.ENABLED})
     except weather.WeatherError as exc:
+        return jsonify(error=str(exc)), 503
+
+
+@app.get("/api/thermostat")
+def thermostat_now():
+    try:
+        return jsonify(ecobee.THERMOSTAT.report())
+    except ecobee.ThermostatError as exc:
         return jsonify(error=str(exc)), 503
 
 
@@ -863,6 +873,7 @@ def main():
     tvart.TELEVISION.start()
     health.HEALTH.start()
     weather.start()
+    ecobee.THERMOSTAT.start()
     places.start()
     try:
         from waitress import serve

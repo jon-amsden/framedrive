@@ -509,6 +509,16 @@ body[data-view="traffic"] #banner, body[data-view="pi"] #banner, body[data-view=
 .weather b { font-size: 1.3rem; font-weight: 600; }
 .weather-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.1rem; align-items: stretch; }
 .weather-left { display: grid; gap: 1.1rem; grid-template-rows: 1fr auto; }
+.weather-bottom { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem; }
+.weather .indoor {
+  display: grid; align-content: center; gap: 0.3rem; min-width: 17rem; white-space: nowrap;
+  padding: 0.7rem 1.2rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+}
+.weather .indoor .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.weather .indoor .inside { font-size: 2.2rem; font-weight: 300; line-height: 1.1; }
+.weather .indoor span { color: var(--muted); }
+.weather .indoor .running { color: var(--accent); font-weight: 600; font-size: 1rem; }
+.weather .indoor .note { margin: 0; font-size: 0.85rem; color: var(--warn-text); white-space: normal; max-width: 17rem; }
 .weather .now {
   display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 1.3rem;
   padding: 1.1rem 1.5rem; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
@@ -564,7 +574,7 @@ body[data-view="traffic"] #banner, body[data-view="pi"] #banner, body[data-view=
 }
 .radar-message { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 1rem; text-align: center; }
 @media (max-width: 70rem) {
-  .weather-top { grid-template-columns: 1fr; }
+  .weather-top, .weather-bottom { grid-template-columns: 1fr; }
   .weather .hours { grid-template-columns: repeat(4, 1fr); }
   .weather .days { grid-template-columns: repeat(4, 1fr); }
   .weather .temp { font-size: 4rem; }

@@ -18,7 +18,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 | **Explore** | Open collections to add pictures from: museums, Wikimedia, NASA and more |
 | **On the TV** | Everything in the TV's My Photos, wherever it came from: show one, or remove it |
 | **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
-| **Weather** | Now, the next day, the week, a radar loop, and any official alert in force |
+| **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
 | **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
 | **Pi** | The Pi's own temperature, load and memory, now and as graphs |
@@ -159,6 +159,32 @@ nearest whole degree; which alerts cover your town is worked out on the Pi.
 The map under the radar is drawn from Natural Earth's public-domain outlines,
 fetched once. `FRAMEDRIVE_RADAR_URL=off` and `FRAMEDRIVE_ALERTS_URL=off` turn
 them off.
+
+### Inside, from the thermostat
+
+With a HomeKit thermostat on the same network (tested with an ecobee Smart
+Thermostat Premium), a card at the end of the week shows the temperature it
+reads, what it is set to, whether it is heating or cooling right now, humidity,
+each remote sensor's temperature and whether someone is in that room, and how
+long the heat (or cooling) has been on today. The Pi reads the thermostat
+directly every 30 seconds, as a HomeKit controller: no account, nothing leaves
+the house. The minutes on are counted from the thermostat's own "heating now"
+state; after a restart the card says from when it has been counting.
+
+It is on once `/var/lib/framedrive/thermostat-pairing.json` exists. To pair,
+turn on HomeKit pairing on the thermostat (ecobee: Menu > Settings > HomeKit;
+use the code on the screen, not the sticker), then on any computer on the
+network:
+
+```sh
+python3 -m venv hk && hk/bin/pip install aiohomekit
+hk/bin/python -m aiohomekit discover            # note the thermostat's id
+hk/bin/python -m aiohomekit -f thermostat-pairing.json pair -a thermostat -d <id> -p 123-45-678
+```
+
+and copy the file to the Pi, owned by `framedrive`, mode 600. It holds the
+keys that let the Pi into the thermostat, so it never goes in this folder. A
+thermostat that is already in Apple's Home app has to be removed from it first.
 
 ## Traffic
 
@@ -375,6 +401,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `buses.py`, `transit.py` | | Fetch the timetable and live feeds, draw the bus map |
 | `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |
 | `traffic.py`, `closures.py` | | Draw the traffic maps, fetch TomTom's traffic tiles and the city's road closures for them |
+| `ecobee.py` | | Read the thermostat over HomeKit, count today's heating and cooling |
 | `health.py` | | Read the Pi's own sensors and keep their history |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
 | `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
