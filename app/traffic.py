@@ -75,8 +75,8 @@ def tile_of(lat, lon, zoom):
 class Traffic:
     def __init__(self):
         self.lock = threading.Lock()
-        self.bases = {}  # view -> (MercatorView, map without traffic)
-        self.drawn = {}  # view -> (when, JPEG bytes)
+        self.bases = {}  # (view, size) -> (MercatorView, map without traffic, block name, crop)
+        self.drawn = {}  # (view, size) -> (when, JPEG bytes)
         self.overlays = {}  # block -> (when, RGBA picture of the whole block)
         self.streets = {}
         self.tried = {}
@@ -92,15 +92,15 @@ class Traffic:
         return (block["zoom"], round(x - block["across"] / 2), round(y - block["down"] / 2),
                 block["across"], block["down"])
 
-    def _frame(self, view):
+    def _frame(self, view, size):
         """(block name, MercatorView of the finished picture, the crop of the block's overlay it shows)."""
         name = "region" if view == "region" else "city"
         zoom, x0, y0, across, down = self._block(name)
         # A block's picture is its tiles at 512 pixels each: as a web map, that is zoom + 1.
         full_w, full_h = across * 512, down * 512
-        want_h = full_w * SIZE[1] / SIZE[0]
+        want_h = full_w * size[1] / size[0]
         if view == "closer":
-            w, h = SIZE
+            w, h = size
             cx, cy = full_w / 2, full_h / 2
             if self.home:
                 hx, hy = tile_of(self.home[0], self.home[1], zoom)
@@ -110,8 +110,8 @@ class Traffic:
             crop, magnify = (left, top, left + w, top + h), 1.0
         else:
             top = (full_h - want_h) / 2
-            crop, magnify = (0, top, full_w, top + want_h), SIZE[0] / full_w
-        frame = transit.MercatorView(zoom + 1, x0 * 512 + crop[0], y0 * 512 + crop[1], SIZE, magnify)
+            crop, magnify = (0, top, full_w, top + want_h), size[0] / full_w
+        frame = transit.MercatorView(zoom + 1, x0 * 512 + crop[0], y0 * 512 + crop[1], size, magnify)
         return name, frame, tuple(int(v) for v in crop)
 
     # --- the map underneath
@@ -127,7 +127,7 @@ class Traffic:
         kept = DATA / f"streets-{view}.json"
         try:
             saved = json.loads(kept.read_text())
-            if saved.get("box") == box and saved.get("least") == least:
+            if transit.covers(saved.get("box"), box) and saved.get("least") == least:
                 self.streets[view] = saved["streets"]
                 return saved["streets"]
         except (OSError, ValueError, KeyError):
@@ -151,8 +151,9 @@ class Traffic:
             log(f"streets for the {view} view fetched ({len(streets)} roads)")
             with self.lock:
                 self.streets[view] = streets
-                self.bases.pop(view, None)
-                self.drawn.pop(view, None)
+                for kept_map in (self.bases, self.drawn):
+                    for key in [key for key in kept_map if key[0] == view]:
+                        del kept_map[key]
 
         threading.Thread(target=ask, daemon=True, name=f"streets-{view}").start()
         return None
@@ -192,11 +193,11 @@ class Traffic:
             log(f"lake outlines not available ({exc})")
             return ()
 
-    def _base(self, view):
-        if view in self.bases:
-            return self.bases[view]
+    def _base(self, view, size):
+        if (view, size) in self.bases:
+            return self.bases[(view, size)]
         self._home()
-        name, frame, crop = self._frame(view)
+        name, frame, crop = self._frame(view, size)
         streets = self._roads(view, frame)
         transit.use_theme("dark")
         widths = ((1, 3), (2, 7), (3, 11)) if view == "closer" else BLOCKS[view]["widths"]
@@ -205,7 +206,7 @@ class Traffic:
         mark = (PLACE[0], PLACE[1], NAME) if view == "region" else None  # on the widest map, say where the city is
         base = transit.plain_map(frame, streets, credit, widths, mark, self._lakes() if view == "region" else ())
         if streets:
-            self.bases[view] = (frame, base, name, crop)
+            self.bases[(view, size)] = (frame, base, name, crop)
         return frame, base, name, crop
 
     # --- the traffic on top
@@ -344,23 +345,25 @@ class Traffic:
         if more:
             draw.text((x0 + pad, y + 8 * u), f"and {more} on this map", font=small, fill=soft, anchor="lm")
 
-    def picture(self, view):
-        """The traffic map for a view as JPEG bytes."""
+    def picture(self, view, size=SIZE):
+        """The traffic map for a view as JPEG bytes, at a size from transit.screen_size."""
         if not ENABLED:
             raise TrafficError("The traffic map needs the weather place to be set")
         if view not in VIEWS:
             view = "city"
+        if transit.screen_size(*size) != size:
+            size = SIZE
         with self.lock:
-            drawn = self.drawn.get(view)
+            drawn = self.drawn.get((view, size))
             if drawn and time.monotonic() - drawn[0] < FRESH_FOR:
                 return drawn[1]
             DATA.mkdir(parents=True, exist_ok=True)
-            frame, base, name, crop = self._base(view)
+            frame, base, name, crop = self._base(view, size)
             image = base
             if KEY:
                 overlay = self._overlay(name)
                 if overlay is not None:
-                    layer = overlay.crop(crop).resize(SIZE, Image.LANCZOS)
+                    layer = overlay.crop(crop).resize(size, Image.LANCZOS)
                     # TomTom draws hairlines; fatten them so they read from across a room.
                     layer = layer.filter(ImageFilter.MaxFilter(3 if view == "closer" else 5))
                     image = base.copy()
@@ -371,8 +374,8 @@ class Traffic:
                     image = base.copy()
                 self._closures(image, view, frame, listed)
             data = transit.jpeg(image)
-            if view in self.bases:  # a map still waiting for its streets is not worth keeping
-                self.drawn[view] = (time.monotonic(), data)
+            if (view, size) in self.bases:  # a map still waiting for its streets is not worth keeping
+                self.drawn[(view, size)] = (time.monotonic(), data)
             return data
 
     def state(self):

@@ -617,7 +617,7 @@ def draw_frame(base, network, view, vehicles, arrivals, now, stale_after=180, no
             width = draw.textlength(text, font=label_font)
             tx = x + r + 18 * u if x + r + 30 * u + width < view.w else x - r - 18 * u - width
             box = (tx - 8 * u, y - 28 * u, tx + width + 8 * u, y + 28 * u)
-            draw.rounded_rectangle(box, radius=8 * u, fill=PAPER)
+            draw.rectangle(box, fill=PAPER)
             draw.text((tx, y), text, font=label_font, fill=INK, anchor="lm")
 
     # The panel: the next buses at my stops, stops of one name under one heading
@@ -668,7 +668,7 @@ def draw_frame(base, network, view, vehicles, arrivals, now, stale_after=180, no
             y += line
         else:
             badge = network["routes"][row[1]]["name"]
-            draw.rounded_rectangle((x0 + pad, y + 4 * u, x0 + pad + 118 * u, y + 62 * u), radius=10 * u, fill=colours[row[1]])
+            draw.rectangle((x0 + pad, y + 4 * u, x0 + pad + 118 * u, y + 62 * u), fill=colours[row[1]])
             draw.text((x0 + pad + 59 * u, y + 33 * u), badge, font=badge_font, fill=PAPER, anchor="mm")
             draw.text((x0 + pad + 146 * u, y + 33 * u), row[2], font=row_font, fill=INK, anchor="lm")
             draw.text((x0 + width - pad, y + 33 * u), row[3], font=time_font, fill=INK, anchor="rm")
@@ -693,6 +693,25 @@ def draw_poster(base, view, lines):
         draw.text((x0 + pad, y), text, font=font(50 * u), fill=INK)
         y += 78 * u
     return image
+
+
+def screen_size(width, height, base=1920):
+    """The picture size for a screen space of width x height: base pixels wide, as tall as that
+    space's shape asks, between a wide strip (2.4 to 1) and the TV's own 16:9. None if not given."""
+    try:
+        width, height = float(width), float(height)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    tall = min(max(base * height / width, base / 2.4), base * 9 / 16)
+    return base, int(round(tall / 2)) * 2
+
+
+def covers(outer, inner):
+    """Whether a (south, west, north, east) box holds another: streets fetched once serve any map inside."""
+    return (isinstance(outer, list) and len(outer) == 4 and outer[0] <= inner[0] and outer[1] <= inner[1]
+            and outer[2] >= inner[2] and outer[3] >= inner[3])
 
 
 def jpeg(image, quality=88):

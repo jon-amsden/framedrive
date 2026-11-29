@@ -106,7 +106,7 @@ class Buses:
         kept = DATA / "streets.json"
         try:
             saved = json.loads(kept.read_text())
-            if saved.get("box") == box:
+            if transit.covers(saved.get("box"), box):
                 return saved["streets"]
         except (OSError, ValueError, KeyError):
             pass
@@ -163,7 +163,7 @@ class Buses:
         """The map as it is now, as JPEG bytes. Raises BusError if there is none to show."""
         if not ENABLED:
             raise BusError("The bus map is not set up yet")
-        if size not in SIZES:
+        if size not in SIZES and transit.screen_size(*size, base=size[0]) != size:
             size = SIZES[0]
         with self.lock:
             drawn = self.drawn.get(size)

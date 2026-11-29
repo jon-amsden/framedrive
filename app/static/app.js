@@ -522,7 +522,7 @@ async function loadBusMap() {
   const message = $("bus-message");
   const map = $("bus-map");
   try {
-    const reply = await fetch(`/buses.jpg?t=${Date.now()}`);
+    const reply = await fetch(`/buses.jpg?t=${Date.now()}${mapShape(map)}`);
     if (!reply.ok) {
       const problem = await reply.json().catch(() => ({}));
       throw new Error(problem.error || "The bus map could not be drawn.");
@@ -533,8 +533,7 @@ async function loadBusMap() {
     if (old.startsWith("blob:")) URL.revokeObjectURL(old);
     map.hidden = false;
     message.hidden = true;
-    // Fit the whole map between the tabs and the bottom of the screen.
-    map.style.maxHeight = `${Math.max(200, window.innerHeight - map.getBoundingClientRect().top - 16)}px`;
+    fitMap(map);
   } catch (error) {
     if (map.hidden) {
       // Nothing to show yet. A map already on screen stays: it carries its own time.
@@ -553,6 +552,19 @@ function showBuses(on) {
     $("bus-message").hidden = false;
   }
   loadBusMap();
+}
+
+// On the TV a map fills the space under the header: ask for a picture of that
+// shape, so it meets the same edge on every side. Elsewhere it is 16:9.
+function mapShape(map) {
+  if (!tv) return "";
+  const box = map.parentElement;
+  return box.clientWidth && box.clientHeight ? `&w=${box.clientWidth}&h=${box.clientHeight}` : "";
+}
+
+// Elsewhere, fit the whole map between the tabs and the bottom of the window.
+function fitMap(map) {
+  if (!tv) map.style.maxHeight = `${Math.max(200, window.innerHeight - map.getBoundingClientRect().top - 16)}px`;
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +660,7 @@ function paintWeather(w) {
       <span class="chance">${h.chance >= 20 ? `${h.chance}%` : ""}</span></li>`).join("");
   $("weather-days").innerHTML = w.days.map((d, i) => `
     <li><span class="when">${dayLabel(d.date, i)}</span>${sky(d.picture)}
-      <b>${degrees(d.high)}</b><span class="low">${degrees(d.low)}</span>
+      <span class="temps"><b>${degrees(d.high)}</b> <span class="low">${degrees(d.low)}</span></span>
       <span class="words">${d.words}</span>
       <span class="chance">${d.chance >= 20 ? `${d.chance}%` : ""}</span></li>`).join("");
   paintAlerts(w.alerts || []);
@@ -828,7 +840,7 @@ async function loadTraffic() {
   if (closures.on) notes.push(closures.problem || "Pale lines and marks are road closures.");
   $("traffic-note").textContent = notes.join(" ");
   try {
-    const reply = await fetch(`/traffic.jpg?view=${trafficView}&t=${Date.now()}`);
+    const reply = await fetch(`/traffic.jpg?view=${trafficView}&t=${Date.now()}${mapShape(map)}`);
     if (!reply.ok) {
       const problem = await reply.json().catch(() => ({}));
       throw new Error(problem.error || "The traffic map could not be drawn.");
@@ -839,7 +851,7 @@ async function loadTraffic() {
     if (old.startsWith("blob:")) URL.revokeObjectURL(old);
     map.hidden = false;
     message.hidden = true;
-    map.style.maxHeight = `${Math.max(200, window.innerHeight - map.getBoundingClientRect().top - 16)}px`;
+    fitMap(map);
   } catch (error) {
     if (map.hidden) {
       message.textContent = error.message === "Failed to fetch" ? "Can't reach the Pi." : error.message;
@@ -2038,6 +2050,13 @@ function moveFocus(direction) {
   }
   const a = box(from, dialog);
   const horizontal = direction === "left" || direction === "right";
+  // Scrolled down past the highlight (there was nothing to stop at down there):
+  // Up scrolls back towards it before it moves anywhere.
+  if (!dialog && direction === "up" && window.scrollY > 0 && !header.contains(from)
+      && from.getBoundingClientRect().bottom < header.getBoundingClientRect().bottom) {
+    window.scrollBy({ top: -window.innerHeight * 0.6, behavior: "smooth" });
+    return;
+  }
   // While the on-screen keyboard is open, stay within it and the search row.
   const pen = [$("keys"), $("search-form")];
   const penned = !$("keys").hidden && pen.some((area) => area.contains(from));
@@ -2069,7 +2088,12 @@ function moveFocus(direction) {
       bestScore = score;
     }
   }
-  if (best) focusOn(best);
+  if (best) {
+    focusOn(best);
+  } else if (!dialog && !horizontal) {
+    // Nothing more to stop at that way, but there may be more page to see: scroll it.
+    window.scrollBy({ top: (direction === "down" ? 1 : -1) * window.innerHeight * 0.6, behavior: "smooth" });
+  }
 }
 
 // Back: step out of whatever is open, then up to the tabs, then to My photos.
@@ -2140,6 +2164,13 @@ document.addEventListener("keydown", (event) => {
     }
   }
 }, true);
+
+// The time, in the corner of every screen on the TV.
+function tick() {
+  $("clock").textContent = new Date().toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  setTimeout(tick, 60000 - (Date.now() % 60000) + 50);
+}
+if (tv) tick();
 
 const startView = location.hash.slice(1);
 if (VIEWS.includes(startView) && startView !== "library") showView(startView);

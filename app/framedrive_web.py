@@ -42,6 +42,7 @@ import places
 import radar
 import sources
 import traffic
+import transit
 import tvart
 import weather
 
@@ -654,7 +655,8 @@ def tv_delete():
 @app.get("/buses.jpg")
 def bus_map():
     """The bus map as it is now, drawn for the screen that asks."""
-    size = buses.SIZES[1] if request.args.get("size") == "4k" else buses.SIZES[0]
+    size = buses.SIZES[1] if request.args.get("size") == "4k" else (
+        transit.screen_size(request.args.get("w"), request.args.get("h")) or buses.SIZES[0])
     try:
         picture = buses.BUSES.picture(size)
     except buses.BusError as exc:
@@ -710,7 +712,8 @@ def radar_legend():
 def traffic_map():
     """The traffic map at one of its three scales, as it is now."""
     try:
-        picture = traffic.TRAFFIC.picture(request.args.get("view", "city"))
+        picture = traffic.TRAFFIC.picture(request.args.get("view", "city"),
+                                          transit.screen_size(request.args.get("w"), request.args.get("h")) or traffic.SIZE)
     except traffic.TrafficError as exc:
         return jsonify(error=str(exc)), 503
     return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})

@@ -23,6 +23,7 @@
       <button id="tab-settings" role="tab" aria-controls="view-settings" aria-selected="false">Settings</button>
     </nav>
     <div class="status">
+      <span id="clock" class="clock tv-only"></span>
       <span id="tv" class="pill">…</span>
     </div>
   </header>
@@ -93,8 +94,10 @@
   </main>
 
   <main id="view-buses" class="screen" role="tabpanel" aria-labelledby="tab-buses" hidden>
-    <p id="bus-message" class="empty" hidden></p>
-    <img id="bus-map" class="bus-map" alt="A map of the buses on your routes, with the next arrivals at your stops" hidden>
+    <div class="map-box">
+      <p id="bus-message" class="empty" hidden></p>
+      <img id="bus-map" class="bus-map" alt="A map of the buses on your routes, with the next arrivals at your stops" hidden>
+    </div>
   </main>
 
   <main id="view-weather" class="screen" role="tabpanel" aria-labelledby="tab-weather" hidden>
@@ -130,8 +133,10 @@
       <button type="button" role="radio" data-view="closer" aria-checked="false">Closer</button>
       <span id="traffic-note" class="note"></span>
     </div>
-    <p id="traffic-message" class="empty" hidden></p>
-    <img id="traffic-map" class="bus-map" alt="A map of the roads coloured by how fast traffic is moving" hidden>
+    <div class="map-box">
+      <p id="traffic-message" class="empty" hidden></p>
+      <img id="traffic-map" class="bus-map" alt="A map of the roads coloured by how fast traffic is moving" hidden>
+    </div>
   </main>
 
   <main id="view-places" class="screen" role="tabpanel" aria-labelledby="tab-places" hidden>
@@ -158,6 +163,7 @@
       <button type="button" role="radio" data-hours="168" aria-checked="false">7 days</button>
     </div>
     <div id="pi-tiles" class="tiles"></div>
+    <div class="charts">
     <section class="card chart-card">
       <h2>Temperature</h2>
       <p id="pi-temp-note" class="note"></p>
@@ -168,6 +174,7 @@
       <p id="pi-busy-note" class="note"></p>
       <div id="pi-busy" class="chart"></div>
     </section>
+    </div>
     <p id="pi-message" class="note"></p>
   </main>
 
