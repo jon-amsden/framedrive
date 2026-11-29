@@ -953,23 +953,41 @@ def resolve(source, item_id):
 
 # --- Suggestions while typing --------------------------------------------------
 
+DUCKDUCKGO_SUGGEST = "https://duckduckgo.com/ac/"
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 SUGGEST_LIMIT = 6
+# Completions that are about shopping, films or the news, not pictures.
+SUGGEST_NOISE = re.compile(
+    r"\b(near me|login|log in|trailer|movie|streaming|cast|review|reviews|meaning|price|prices|"
+    r"for sale|buy|rugs?|malls?|tickets|hours|reddit|amazon|etsy|ebay|youtube|tiktok|clip ?art|free|"
+    r"png|svg|coloring|colouring|tattoo|minecraft|lego|game|lyrics|song|wiki|wikipedia|"
+    r"for kids|how to|what is|vs|news|fire|death|dies|died|arrested|score|scores|stock|weather|"
+    r"music|songs?|movies?|films?|recipes?|nails|outfits?|dress|dresses|chat ?gpt|chrome|"
+    r"19\d\d|20\d\d)\b",
+    re.I,
+)
 
 
 def suggest(prefix):
-    """Words to finish a search with: Wikipedia article titles starting with
-    what has been typed, which covers artists, places and subjects."""
-    data = get_json(WIKIPEDIA_API, {
-        "action": "opensearch", "search": prefix, "limit": SUGGEST_LIMIT * 2,
-        "namespace": 0, "format": "json",
-    })
+    """Ways to finish a search, the way a search engine would offer them
+    ("christmas ill" -> "christmas illustration"). Wikipedia titles stand in
+    if the search engine does not answer."""
+    try:
+        data = get_json(DUCKDUCKGO_SUGGEST, {"q": prefix, "type": "list"})
+        found = data[1] if isinstance(data, list) and len(data) > 1 else []
+    except SourceError:
+        data = get_json(WIKIPEDIA_API, {
+            "action": "opensearch", "search": prefix, "limit": SUGGEST_LIMIT * 2,
+            "namespace": 0, "format": "json",
+        })
+        found = data[1] if isinstance(data, list) and len(data) > 1 else []
+        found = [t for t in found if isinstance(t, str) and not t.endswith("(disambiguation)")]
     seen, words = set(), []
-    for title in data[1] if isinstance(data, list) and len(data) > 1 else []:
-        if not isinstance(title, str) or title.endswith("(disambiguation)") or title.startswith("List of"):
+    for phrase in found:
+        if not isinstance(phrase, str) or SUGGEST_NOISE.search(phrase) or phrase.startswith("List of"):
             continue
-        title = re.sub(r"\s*\([^)]*\)$", "", title)  # "Hokum (film)" -> "Hokum"
-        if title.lower() not in seen:
-            seen.add(title.lower())
-            words.append(clean(title, 60))
+        phrase = clean(re.sub(r"\s*\([^)]*\)$", "", phrase), 60)  # "Hokum (film)" -> "Hokum"
+        if phrase and phrase.lower() not in seen and phrase.lower() != prefix.lower():
+            seen.add(phrase.lower())
+            words.append(phrase)
     return words[:SUGGEST_LIMIT]

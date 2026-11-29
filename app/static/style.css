@@ -319,7 +319,7 @@ html[data-tv] .grid { gap: 1.1rem; }
 /* The on-screen keyboard, for typing a search with the remote. */
 .keyboard {
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 0.6rem;
   max-width: 52rem;
   margin: 0 0 0.9rem;
@@ -353,6 +353,8 @@ html[data-tv] .grid { gap: 1.1rem; }
   text-overflow: ellipsis;
 }
 .key-words button:disabled { visibility: hidden; }
+.key-words button:empty::before, .key-words .heading:empty::before { content: "\00a0"; } /* an empty place keeps its height */
+.key-words.stale button { opacity: 0.5; }
 .key-words .heading { margin: 0; color: var(--muted); font-size: 0.8rem; }
 .keys button { padding: 0.35rem 0; text-align: center; }
 .keys button:not(.primary) { background: var(--raised); }

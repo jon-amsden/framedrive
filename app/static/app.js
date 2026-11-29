@@ -2029,7 +2029,7 @@ function hideKeys() {
 // Suggestions beside the keys: earlier searches and the starter ideas that
 // match what has been typed, then Wikipedia titles that begin with it.
 const WORD_SLOTS = 6;
-const words = { timer: 0, request: 0 };
+const words = { timer: 0, request: 0, shown: [], cache: new Map() };
 
 $("q").addEventListener("input", () => { if (!$("keyboard").hidden) showWords(); });
 
@@ -2051,46 +2051,80 @@ function rememberSearch(query) {
   remember("past-searches", JSON.stringify(list.slice(0, 20)));
 }
 
-function paintWords(heading, list) {
+function paintWords(heading, list, stale = false) {
   const [title, ...slots] = $("key-words").children;
+  $("key-words").classList.toggle("stale", stale);
   title.textContent = list.length ? heading : "";
   slots.forEach((button, i) => {
-    button.textContent = list[i] || "";
+    if (button.textContent !== (list[i] || "")) button.textContent = list[i] || "";
     button.disabled = !list[i];
   });
+  words.shown = list.slice(0, WORD_SLOTS);
   // A suggestion that has just gone blank cannot keep the highlight.
   if ($("key-words").contains(document.activeElement) && document.activeElement.disabled) {
     focusOn(slots.filter((button) => !button.disabled).pop() || $("keys").children[9]);
   }
 }
 
+// Whether a suggestion still fits what has been typed: it begins with it, or
+// one of its words does ("van g" fits "Vincent van Gogh").
+const fits = (phrase, text) => ` ${phrase.toLowerCase()}`.includes(` ${text}`);
+
+// Adds new suggestions after the ones already showing, which keep their places,
+// so the list does not jump about while typing.
+function merged(kept, more) {
+  const list = [...kept];
+  const have = new Set(list.map((phrase) => phrase.toLowerCase()));
+  for (const phrase of more) {
+    if (!have.has(phrase.toLowerCase())) {
+      have.add(phrase.toLowerCase());
+      list.push(phrase);
+    }
+  }
+  return list.slice(0, WORD_SLOTS);
+}
+
 function showWords() {
   if (!$("key-words").children.length) return;
   clearTimeout(words.timer);
   const request = ++words.request;
-  const text = $("q").value.trim().toLowerCase();
+  const text = $("q").value.trim().toLowerCase().replace(/\s+/g, " ");
   if (!text) {
     const past = pastSearches();
     paintWords(past.length ? "Recent searches" : "Try one of these", past.length ? past : SUGGESTIONS);
     return;
   }
-  const starts = (phrase) => phrase.toLowerCase().startsWith(text)
-    || phrase.toLowerCase().split(/\s+/).some((word) => word.startsWith(text));
-  const near = [...new Set([...pastSearches(), ...SUGGESTIONS].filter(starts))];
-  paintWords("Suggestions", near);
-  if (text.length < 2 || near.length >= WORD_SLOTS) return;
+  const near = [...pastSearches(), ...SUGGESTIONS].filter((phrase) => fits(phrase, text));
+  // Keep whatever still fits; it is replaced only when better is known.
+  const kept = words.shown.filter((phrase) => fits(phrase, text));
+  const cached = words.cache.get(text);
+  if (cached) {
+    paintWords("Suggestions", merged(near, cached));
+    return;
+  }
+  if (near.length || kept.length || text.length < 3) {
+    paintWords("Suggestions", merged(near, kept));
+  } else {
+    // Nothing fits yet: leave the last list, dimmed, until the answer comes,
+    // rather than emptying it for a moment.
+    paintWords("Suggestions", words.shown, true);
+  }
+  if (text.length < 3) return;
   // Wait for a pause in typing before asking.
   words.timer = setTimeout(async () => {
-    let found = [];
+    let found;
     try {
       found = (await api(`/api/explore/suggest?q=${encodeURIComponent(text)}`)).words;
     } catch (error) {
       return; // suggestions are a nicety: keep what is there
     }
+    if (words.cache.size > 200) words.cache.clear();
+    words.cache.set(text, found);
     if (request !== words.request) return; // typing has moved on
-    const have = new Set(near.map((phrase) => phrase.toLowerCase()));
-    paintWords("Suggestions", [...near, ...found.filter((phrase) => !have.has(phrase.toLowerCase()))]);
-  }, 300);
+    // Your own searches first, then what still shows, then the new ones.
+    const still = words.shown.filter((phrase) => fits(phrase, text) && found.includes(phrase));
+    paintWords("Suggestions", merged(merged(near, still), found));
+  }, 200);
 }
 
 // ---------------------------------------------------------------------------
