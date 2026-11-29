@@ -1,0 +1,310 @@
+"""The TV's own pictures, as the web page manages them.
+
+Art Mode shows only pictures the TV has stored. This keeps the TV's store in
+step with the library on the Pi, over the TV's network service (frametv.py):
+a picture added to the library is loaded onto the TV, one deleted from the
+library is deleted from the TV, one cropped again is replaced. It can also
+list everything in the TV's My Photos, show a picture, and delete any of them.
+
+A worker thread does the talking, so the page never waits on the TV. If the
+TV is off, the changes wait until it is on.
+
+Nothing is ever loaded unless the TV numbers the new picture above every
+picture it already holds: a TV has been seen to hand a new picture the number
+of an existing one, which was then gone. If that happens here, loading stops.
+"""
+
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from frametv import MY_PHOTOS, ArtChannel, TVError, tv_power_state
+
+DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
+ADDRESS = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
+PHOTOS = DATA / "photos"
+STATE_FILE = DATA / "tv.json"
+THUMBS = DATA / "tv-thumbs"
+EARLIER_LIST = DATA / "earlier-on-tv.list"  # written once by the installer: photos an older version put on the TV
+HIGHEST_NUMBER = 9900  # stop before the TV's four-digit picture numbers run out: what happens there is unknown
+LOOK_EVERY = 20  # seconds between looks at whether the TV is on
+LIST_FRESH = 20  # seconds the TV's list of pictures is reused
+
+
+def number(content_id):
+    digits = re.sub(r"\D", "", content_id or "")
+    return int(digits) if digits else 0
+
+
+class TV:
+    def __init__(self):
+        self.lock = threading.Lock()  # guards self.state and the small facts below
+        self.talking = threading.Lock()  # one conversation with the TV at a time
+        self.wake = threading.Event()
+        self.state = {"on_tv": {}, "earlier": {}, "top": 0}
+        self.power = "unknown"
+        self.art_mode = False
+        self.showing = ""
+        self.busy = ""  # what the worker is doing, for the page
+        self.problem = ""  # why the last attempt stopped
+        self.halted = ""  # set when the TV's numbering surprised us: nothing more is loaded
+        self.waiting = 0
+        self.listed = (0.0, [])
+        self.started = False
+
+    # --- what is remembered between runs
+
+    def _read(self):
+        try:
+            saved = json.loads(STATE_FILE.read_text())
+            if isinstance(saved, dict):
+                self.state.update({k: saved[k] for k in ("on_tv", "earlier", "top") if k in saved})
+                return
+        except (OSError, ValueError):
+            pass
+        # First run. Photos an older, USB-drive version of FrameDrive put on
+        # the TV are there already, but which TV picture each one is, is not
+        # known: leave them be rather than load them a second time.
+        try:
+            for line in EARLIER_LIST.read_text().splitlines():
+                name, _, size = line.partition("\t")
+                if name and size.isdigit():
+                    self.state["earlier"][name] = int(size)
+        except OSError:
+            pass
+        self._save()
+
+    def _save(self):
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state))
+        os.replace(tmp, STATE_FILE)
+
+    # --- for the page
+
+    def start(self):
+        if self.started:
+            return
+        self.started = True
+        self._read()
+        if ADDRESS:
+            threading.Thread(target=self._work, daemon=True, name="tv").start()
+
+    def kick(self):
+        """The library changed: look at the TV now rather than later."""
+        self.wake.set()
+
+    def photo_state(self, name, size):
+        """Where a library photo stands: "yes" (on the TV), "earlier" (put
+        there by the older USB version), or "waiting"."""
+        with self.lock:
+            mine = self.state["on_tv"].get(name)
+            if mine and mine["size"] == size:
+                return "yes"
+            if self.state["earlier"].get(name) == size:
+                return "earlier"
+        return "waiting"
+
+    def content_id(self, name):
+        with self.lock:
+            mine = self.state["on_tv"].get(name)
+            return mine["id"] if mine else None
+
+    def summary(self):
+        with self.lock:
+            if not ADDRESS:
+                state, message = "unset", "No TV set up"
+            elif self.halted:
+                state, message = "halted", self.halted
+            elif self.busy:
+                state, message = "busy", self.busy
+            elif self.power != "on":
+                state = "off"
+                message = "Can't reach the TV" if self.power == "unreachable" else "TV is off"
+            elif self.problem:
+                state, message = "error", self.problem
+            else:
+                state, message = "ok", "TV is on"
+            return {"state": state, "message": message, "waiting": self.waiting,
+                    "art_mode": self.art_mode, "showing": self.showing}
+
+    # --- talking to the TV
+
+    def _channel(self):
+        if not ADDRESS:
+            raise TVError("No TV is set up")
+        return ArtChannel(ADDRESS)
+
+    def contents(self, fresh=False):
+        """Everything in the TV's My Photos, newest first:
+        [{"id", "from", "date", "width", "height", "name"}], name being the
+        library photo it is, when this Pi loaded it."""
+        with self.lock:
+            at, rows = self.listed
+            if rows and not fresh and time.monotonic() - at < LIST_FRESH:
+                return rows
+        with self.talking, self._channel() as tv:
+            raw = tv.photos()
+            current = tv.current().get("content_id", "")
+        with self.lock:
+            names = {v["id"]: k for k, v in self.state["on_tv"].items()}
+            rows = [{"id": r["content_id"], "from": r.get("content_type", ""), "date": r.get("image_date", ""),
+                     "width": r.get("width"), "height": r.get("height"), "name": names.get(r["content_id"])}
+                    for r in raw if isinstance(r, dict) and r.get("category_id") == MY_PHOTOS
+                    and str(r.get("content_id", "")).startswith("MY_F")]
+            rows.sort(key=lambda r: -number(r["id"]))
+            self.listed = (time.monotonic(), rows)
+            self.showing = current
+            if rows:
+                self.state["top"] = max(self.state.get("top") or 0, number(rows[0]["id"]))
+        return rows
+
+    def thumbnail(self, content_id):
+        """A small preview of a picture on the TV, as JPEG bytes, or None."""
+        if not re.fullmatch(r"MY_F\d{1,6}", content_id or ""):
+            return None
+        kept = THUMBS / f"{content_id}.jpg"
+        try:
+            return kept.read_bytes()
+        except OSError:
+            pass
+        # Fetch this one and a few of its neighbours in the list in one go.
+        ids = [r["id"] for r in self.contents()]
+        if content_id not in ids:
+            return None
+        start = ids.index(content_id)
+        wanted = [c for c in ids[start:start + 12] if not (THUMBS / f"{c}.jpg").exists()]
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        with self.talking, self._channel() as tv:
+            found = tv.thumbnails(wanted)
+        for found_id, data in found.items():
+            tmp = THUMBS / f"{found_id}.tmp"
+            tmp.write_bytes(data)
+            os.replace(tmp, THUMBS / f"{found_id}.jpg")
+        return found.get(content_id)
+
+    def show(self, content_id):
+        with self.talking, self._channel() as tv:
+            tv.show(content_id)
+        with self.lock:
+            self.showing = content_id
+
+    def delete(self, content_ids):
+        """Remove pictures from the TV, whoever put them there."""
+        with self.talking, self._channel() as tv:
+            tv.delete(content_ids)
+        gone = set(content_ids)
+        with self.lock:
+            self.state["on_tv"] = {k: v for k, v in self.state["on_tv"].items() if v["id"] not in gone}
+            self._save()
+            self.listed = (0.0, [])
+        for content_id in gone:
+            (THUMBS / f"{content_id}.jpg").unlink(missing_ok=True)
+
+    # --- keeping the TV in step with the library
+
+    def _plan(self):
+        photos = {}
+        with os.scandir(PHOTOS) as entries:
+            for entry in entries:
+                if entry.name.endswith(".jpg") and entry.is_file(follow_symlinks=False):
+                    photos[entry.name] = entry.stat(follow_symlinks=False).st_size
+        with self.lock:
+            on_tv, earlier = self.state["on_tv"], self.state["earlier"]
+            # A photo deleted here that the older version put on the TV cannot be found there: forget it.
+            for name in [n for n in earlier if n not in photos]:
+                del earlier[name]
+            remove = {name: v["id"] for name, v in on_tv.items() if photos.get(name) != v["size"]}
+            add = [name for name, size in photos.items()
+                   if earlier.get(name) != size and (name not in on_tv or on_tv[name]["size"] != size)]
+            self.waiting = len(add) + len(remove)
+        return photos, add, remove
+
+    def _reconcile(self):
+        photos, add, remove = self._plan()
+        try:
+            power = tv_power_state(ADDRESS, timeout=3) or "unknown"
+        except (OSError, ValueError):
+            power = "unreachable"
+        with self.lock:
+            self.power = power
+        if power != "on":
+            return
+        if not add and not remove:
+            with self.talking, self._channel() as tv:
+                art, showing = tv.art_mode(), tv.current().get("content_id", "")
+            with self.lock:
+                self.art_mode, self.showing, self.problem = art, showing, ""
+            return
+        if self.halted:
+            return
+        with self.talking, self._channel() as tv:
+            held = {r["content_id"] for r in tv.photos()
+                    if isinstance(r, dict) and r.get("category_id") == MY_PHOTOS}
+            with self.lock:
+                self.state["top"] = max([self.state.get("top") or 0] + [number(c) for c in held])
+            if remove:
+                with self.lock:
+                    self.busy = "Removing pictures from the TV"
+                there = [c for c in remove.values() if c in held]
+                if there:
+                    tv.delete(there)
+                with self.lock:
+                    for name in remove:
+                        self.state["on_tv"].pop(name, None)
+                    self._save()
+                for content_id in remove.values():
+                    (THUMBS / f"{content_id}.jpg").unlink(missing_ok=True)
+        # One picture per conversation, so the page can get a word in between.
+        for done, name in enumerate(sorted(add)):
+            with self.lock:
+                self.busy = f"Sending picture {done + 1} of {len(add)} to the TV"
+                top = self.state["top"]
+            if top >= HIGHEST_NUMBER:
+                raise _Halt(f"The TV's picture numbers are nearly used up (at {top}), so nothing more is sent")
+            try:
+                data = (PHOTOS / name).read_bytes()
+            except OSError:
+                continue  # deleted in the meantime
+            with self.talking, self._channel() as tv:
+                new = tv.load(data)
+            if number(new) <= top:
+                raise _Halt(f"The TV gave a new picture the number {number(new)}, not above {top}. It may "
+                            "have replaced one of your pictures, so nothing more is sent. Restart to try again.")
+            with self.lock:
+                self.state["top"] = number(new)
+                self.state["on_tv"][name] = {"id": new, "size": len(data)}
+                self._save()
+                self.waiting = max(0, self.waiting - 1)
+                self.listed = (0.0, [])
+        with self.lock:
+            self.listed = (0.0, [])
+            self.problem = ""
+        self._plan()
+
+    def _work(self):
+        while True:
+            try:
+                self._reconcile()
+            except _Halt as exc:
+                with self.lock:
+                    self.halted = str(exc)
+                print(f"tv: HALTED: {exc}", flush=True)
+            except (TVError, OSError, ValueError, KeyError) as exc:
+                with self.lock:
+                    self.problem = f"The TV did not take it ({exc}). Trying again shortly."
+                print(f"tv: {exc!r}", flush=True)
+            finally:
+                with self.lock:
+                    self.busy = ""
+            self.wake.wait(timeout=LOOK_EVERY)
+            self.wake.clear()
+
+
+class _Halt(Exception):
+    pass
+
+
+TELEVISION = TV()

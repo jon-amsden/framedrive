@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""FrameDrive root helper: shut the Pi down or restart it when the web page asks.
+
+The request file lives in a folder the unprivileged web process can write, so
+take nothing from it except one of two known words, and only if it was written
+in the last minute (a leftover request must never act later).
+"""
+
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REQUEST = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "power-request"
+ACTIONS = ("poweroff", "reboot")
+
+
+def main():
+    action = ""
+    try:
+        fd = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            info = os.fstat(f.fileno())
+            if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime < 60:
+                action = f.read(32).strip()
+    except OSError:
+        pass
+    REQUEST.unlink(missing_ok=True)
+    if action not in ACTIONS:
+        print("no valid power request; nothing to do", flush=True)
+        return 0
+    print(f"web page asked for: {action}", flush=True)
+    return subprocess.run(["systemctl", action], check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

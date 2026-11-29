@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """FrameDrive web UI.
 
-Manages the photo library on the Pi and asks the root helper (framedrive-usb)
-to copy it onto the USB drive image the TV sees. This process runs as an
-unprivileged user: it never touches the drive image or the USB gadget itself.
-It only writes a request file that a systemd path unit watches.
+The page shown on the TV screen (over HDMI, steered by the TV's remote) and to
+any browser on the network: the picture library, the collections to add
+pictures from, the bus map and the weather. Pictures in the library are put
+on the TV for Art Mode over the TV's network service (tvart.py); this process
+runs as an unprivileged user.
 
 Every picture is kept twice:
 
@@ -16,7 +17,6 @@ Every picture is kept twice:
 changed at any time; the photo is simply rendered again from its master.
 """
 
-import glob
 import hashlib
 import hmac
 import io
@@ -35,7 +35,14 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory
 from PIL import Image, ImageOps
 
+import buses
+import health
+import places
+import radar
 import sources
+import traffic
+import tvart
+import weather
 
 try:
     import pillow_heif
@@ -54,14 +61,10 @@ def parse_display(text):
 
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
-USB_STATE = Path(os.environ.get("FRAMEDRIVE_USB_STATE") or "/var/lib/framedrive-usb")
-IMAGE_SIZE_MB = int(os.environ.get("FRAMEDRIVE_IMAGE_SIZE_MB") or 2048)
 PORT = int(os.environ.get("FRAMEDRIVE_PORT") or 80)
 PASSWORD = os.environ.get("FRAMEDRIVE_PASSWORD") or ""
-# The panel's resolution. Every photo on the drive is exactly this size.
+# The panel's resolution. Every photo sent to the TV is exactly this size.
 DISPLAY_W, DISPLAY_H = parse_display(os.environ.get("FRAMEDRIVE_DISPLAY"))
-# The Pi saves new photos on the TV itself after a push (see framedrive-usb).
-AUTO_IMPORT = (os.environ.get("FRAMEDRIVE_AUTO_IMPORT") or "off").strip().lower() == "on"
 DISPLAY_ASPECT = DISPLAY_W / DISPLAY_H
 
 PHOTOS = DATA / "photos"
@@ -70,14 +73,8 @@ MASTERS = DATA / "masters"
 PREVIEWS = DATA / "previews"
 META = DATA / "meta"
 TMP = DATA / "tmp"
-SYNC_REQUEST = DATA / "sync-request"
 POWER_REQUEST = DATA / "power-request"
-STATUS_FILE = USB_STATE / "status.json"
-SYNCED_LIST = USB_STATE / "synced.list"
-USB_IMAGE = USB_STATE / "usb.img"
 
-# The library must fit on the FAT32 image, which loses a little to its own tables.
-LIMIT = int(IMAGE_SIZE_MB * MIB * 0.97) - 16 * MIB
 MIN_FREE_BYTES = 200 * MIB
 
 # Masters keep some resolution in reserve so a zoomed-in crop is still sharp.
@@ -88,8 +85,6 @@ MAX_ZOOM = 8.0
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}\.jpg$")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-REQUEST_STALL_SECONDS = 45
-SYNC_STUCK_SECONDS = 30 * 60
 
 Image.MAX_IMAGE_PIXELS = 150_000_000
 # Memory is the scarce thing on a 1 GB Pi: a decoded picture takes 3 bytes per
@@ -326,16 +321,8 @@ def read_meta(name):
 
 
 def enough_room(incoming):
-    """Is there SD card space for `incoming` more bytes?
-
-    The drive image may not have claimed its full size yet, so keep that back.
-    """
-    try:
-        claimed = USB_IMAGE.stat().st_blocks * 512
-    except OSError:
-        claimed = 0
-    reserved = max(0, IMAGE_SIZE_MB * MIB - claimed)
-    return shutil.disk_usage(DATA).free - reserved - incoming > MIN_FREE_BYTES
+    """Is there SD card space for `incoming` more bytes?"""
+    return shutil.disk_usage(DATA).free - incoming > MIN_FREE_BYTES
 
 
 def label_stem(label):
@@ -352,16 +339,12 @@ def write_photo(im, stem, frame, master_name, master_bytes=None, replacing=None)
     """Render `im` with `frame` and store it. Returns (name, was_already_there).
 
     The name contains a hash of the rendered pixels, so a re-framed photo gets a
-    new name and the TV's drive sees it as a different file.
+    new name and the TV gets it as a different picture.
     """
     shown = render(im, frame)
     data = encode(shown, 90)
     name = f"{stem}-{digest(data)}.jpg"
     duplicate = (PHOTOS / name).exists()
-    if not duplicate:
-        used = sum(p["size"] for p in library() if p["name"] != replacing)
-        if used + len(data) > LIMIT:
-            raise DriveFull("The drive is full. Delete some photos first.")
     if not enough_room(len(data) + len(master_bytes or b"")):
         raise DriveFull("The Pi's SD card is full. Delete some photos first.")
 
@@ -399,87 +382,6 @@ def delete_photo(name):
             remove(MASTERS / master)
             remove(PREVIEWS / master)
     return removed
-
-
-def synced_files():
-    """What the helper last put on the drive: {name: size}."""
-    result = {}
-    try:
-        for line in SYNCED_LIST.read_text().splitlines():
-            name, _, size = line.partition("\t")
-            if name and size.isdigit():
-                result[name] = int(size)
-    except OSError:
-        pass
-    return result
-
-
-def mtime(path):
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def sync_status():
-    now = time.time()
-    try:
-        status = json.loads(STATUS_FILE.read_text())
-    except (OSError, ValueError):
-        status = {"state": "never", "message": ""}
-    status_time = mtime(STATUS_FILE)
-    request_time = mtime(SYNC_REQUEST)
-
-    if request_time > status_time:
-        # Requested, but the helper has not picked it up yet.
-        if now - request_time > REQUEST_STALL_SECONDS:
-            return {
-                "state": "error",
-                "message": "The sync service did not respond. On the Pi, check: "
-                "systemctl status framedrive-sync.path framedrive-sync.service",
-            }
-        return {"state": "syncing", "message": "Waiting for the sync service"}
-    if status.get("state") == "syncing" and now - status_time > SYNC_STUCK_SECONDS:
-        return {"state": "error", "message": "The last sync never finished. Try again."}
-    return {
-        "state": status.get("state", "never"),
-        "message": status.get("message", ""),
-        "at": status.get("at"),
-        # "import" while the Pi is pressing the TV's buttons to save the photos.
-        "step": status.get("step", ""),
-        # After that: "sent" if the presses went out, otherwise why they did not.
-        "imported": status.get("imported"),
-        # What the TV itself reported, when the Pi could ask it: how many
-        # pictures it gained, lost, and now shows without a mat.
-        "saved": status.get("saved"),
-        "removed": status.get("removed"),
-        "mats": status.get("mats"),
-        # How many photos the last push added, and the drive folder they are in.
-        "new": status.get("new"),
-        "folder": status.get("folder", ""),
-    }
-
-
-def tv_link():
-    """How the USB side looks from the Pi."""
-    states = []
-    presented = False
-    for path in glob.glob("/sys/class/udc/*/state"):
-        try:
-            states.append(Path(path).read_text().strip())
-            # Names what the controller is presenting; empty when it is nothing.
-            presented = presented or bool(Path(path).with_name("function").read_text().strip())
-        except OSError:
-            pass
-    if not states:
-        return "unavailable"  # no USB device controller: wrong port/model or not rebooted
-    if not presented:
-        return "detached"
-    if "configured" in states:
-        return "connected"
-    if "suspended" in states:
-        return "asleep"
-    return "unplugged"
 
 
 # --- Web ---------------------------------------------------------------------
@@ -530,6 +432,14 @@ def source_error(exc):
     return jsonify(error=str(exc)), 502
 
 
+@app.after_request
+def tell_the_tv(response):
+    """Anything that changes the library is a reason to look at the TV now."""
+    if request.method == "POST" and response.status_code < 400 and not request.path.startswith("/api/tv/"):
+        tvart.TELEVISION.kick()
+    return response
+
+
 @app.get("/")
 def index():
     page = (STATIC / "index.html").read_text().replace("{{v}}", VERSION)
@@ -563,23 +473,19 @@ def address():
 @app.get("/api/state")
 def state():
     photos = library()
-    on_drive = synced_files()
-    current = {p["name"]: p["size"] for p in photos}
     for p in photos:
-        p["on_tv"] = on_drive.get(p["name"]) == p["size"]
+        p["on_tv"] = tvart.TELEVISION.photo_state(p["name"], p["size"])
     return jsonify(
         photos=photos,
-        used=sum(current.values()),
-        limit=LIMIT,
-        pending={
-            "add": sum(1 for p in photos if not p["on_tv"]),
-            "remove": sum(1 for name in on_drive if name not in current),
-        },
-        sync=sync_status(),
-        tv=tv_link(),
+        used=sum(p["size"] for p in photos),
+        free=max(0, shutil.disk_usage(DATA).free - MIN_FREE_BYTES),
+        tv=tvart.TELEVISION.summary(),
+        buses=buses.ENABLED,
+        weather=weather.ENABLED,
+        traffic=traffic.TRAFFIC.state(),
+        alerts=[{"name": a["name"], "colour": a["colour"]} for a in weather.alerts()],
         heic=HEIC,
         display={"width": DISPLAY_W, "height": DISPLAY_H},
-        auto_import=AUTO_IMPORT,
         version=VERSION,
         address=address(),
     )
@@ -663,15 +569,166 @@ def delete():
         return jsonify(error="Expected a list of photo names"), 400
     with PROCESS_LOCK:
         removed = sum(delete_photo(name) for name in names)
+    tvart.TELEVISION.kick()
     return jsonify(removed=removed)
 
 
 @app.post("/api/sync")
 def sync():
-    if sync_status()["state"] == "syncing":
-        return jsonify(error="A sync is already running"), 409
-    atomic_write(SYNC_REQUEST, f"{time.time()}\n".encode())
+    """Look at the TV now, rather than at the next regular look."""
+    tvart.TELEVISION.kick()
     return jsonify(ok=True)
+
+
+# --- The TV's own pictures -----------------------------------------------------
+
+TV_ID_RE = re.compile(r"^MY_F\d{1,6}$")
+
+
+@app.errorhandler(tvart.TVError)
+def tv_error(exc):
+    return jsonify(error=f"The TV did not answer: {exc}"), 502
+
+
+@app.errorhandler(OSError)
+def unreachable(exc):
+    if request.path.startswith(("/api/tv/", "/tv-thumb/")):
+        return jsonify(error="Can't reach the TV. Is it on?"), 502
+    raise exc
+
+
+@app.get("/api/tv/pictures")
+def tv_pictures():
+    """Everything in My Photos on the TV, and which one Art Mode has chosen."""
+    rows = tvart.TELEVISION.contents(fresh=request.args.get("fresh") == "1")
+    return jsonify(pictures=rows, showing=tvart.TELEVISION.summary()["showing"])
+
+
+@app.get("/tv-thumb/<content_id>.jpg")
+def tv_thumb(content_id):
+    data = tvart.TELEVISION.thumbnail(content_id) if TV_ID_RE.match(content_id) else None
+    if not data:
+        return jsonify(error="Not found"), 404
+    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+def tv_ids():
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids")
+    if isinstance(body.get("name"), str) and NAME_RE.match(body["name"]):
+        mine = tvart.TELEVISION.content_id(body["name"])
+        ids = [mine] if mine else []
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and TV_ID_RE.match(i) for i in ids):
+        return None
+    return ids
+
+
+@app.post("/api/tv/show")
+def tv_show():
+    """Make Art Mode show a picture the TV holds."""
+    ids = tv_ids()
+    if not ids:
+        return jsonify(error="That picture is not on the TV"), 400
+    tvart.TELEVISION.show(ids[0])
+    return jsonify(ok=True)
+
+
+@app.post("/api/tv/delete")
+def tv_delete():
+    """Remove pictures from the TV. A library photo removed this way stays in
+    the library, so it is deleted there too: otherwise it would be sent again."""
+    ids = tv_ids()
+    if not ids:
+        return jsonify(error="Expected pictures that are on the TV"), 400
+    names = {row["id"]: row["name"] for row in tvart.TELEVISION.contents() if row["name"]}
+    tvart.TELEVISION.delete(ids)
+    with PROCESS_LOCK:
+        for content_id in ids:
+            if names.get(content_id):
+                delete_photo(names[content_id])
+    return jsonify(removed=len(ids))
+
+
+@app.get("/buses.jpg")
+def bus_map():
+    """The bus map as it is now, drawn for the screen that asks."""
+    size = buses.SIZES[1] if request.args.get("size") == "4k" else buses.SIZES[0]
+    try:
+        picture = buses.BUSES.picture(size)
+    except buses.BusError as exc:
+        return jsonify(error=str(exc)), 503
+    return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/weather")
+def weather_now():
+    try:
+        return jsonify({**weather.forecast(), "alerts": weather.alerts(), "radar": radar.ENABLED})
+    except weather.WeatherError as exc:
+        return jsonify(error=str(exc)), 503
+
+
+@app.errorhandler(radar.RadarError)
+def radar_error(exc):
+    return jsonify(error=str(exc)), 503
+
+
+@app.get("/api/radar")
+def radar_listing():
+    """The times of the radar frames to loop, and where the place is on the map."""
+    return jsonify(radar.RADAR.listing(request.args.get("kind", "rain")))
+
+
+@app.get("/radar/base.png")
+def radar_base():
+    return Response(radar.RADAR.base(), mimetype="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/radar/frame.png")
+def radar_frame():
+    data = radar.RADAR.frame(request.args.get("kind", "rain"), request.args.get("t", ""))
+    return Response(data, mimetype="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/radar/legend.png")
+def radar_legend():
+    data = radar.RADAR.legend(request.args.get("kind", "rain"))
+    return Response(data, mimetype="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/traffic.jpg")
+def traffic_map():
+    """The traffic map at one of its three scales, as it is now."""
+    try:
+        picture = traffic.TRAFFIC.picture(request.args.get("view", "city"))
+    except traffic.TrafficError as exc:
+        return jsonify(error=str(exc)), 503
+    return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/places")
+def places_board():
+    """Your places, and whether each is open by the Pi's clock."""
+    return jsonify(places=places.board(), google=places.google_state())
+
+
+@app.post("/api/places")
+def places_save():
+    wanted = (request.get_json(silent=True) or {}).get("places")
+    if not isinstance(wanted, list) or not all(isinstance(p, dict) for p in wanted):
+        return jsonify(error="Expected a list of places"), 400
+    places.save(wanted)
+    return jsonify(places=places.board(), google=places.google_state())
+
+
+@app.get("/api/health")
+def pi_health():
+    """The Pi's own readings, now and over the last hours."""
+    try:
+        hours = float(request.args.get("hours", 1))
+    except ValueError:
+        hours = 1
+    return jsonify(health.HEALTH.report(hours))
 
 
 @app.post("/api/power")
@@ -794,6 +851,10 @@ def main():
     for stale in TMP.iterdir():  # leftovers from a power cut mid-upload
         if stale.is_file():
             stale.unlink()
+    tvart.TELEVISION.start()
+    health.HEALTH.start()
+    weather.start()
+    places.start()
     try:
         from waitress import serve
     except ImportError:

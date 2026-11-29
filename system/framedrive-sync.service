@@ -1,9 +1,0 @@
-[Unit]
-Description=FrameDrive: copy the photo library onto the USB drive
-# Started by framedrive-sync.path. A failed sync must never block the next one.
-StartLimitIntervalSec=0
-
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/framedrive.conf
-ExecStart=/usr/local/sbin/framedrive-usb sync

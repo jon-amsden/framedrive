@@ -1,0 +1,311 @@
+"""Places: your favourite shops and cafés, and whether each is open right now.
+
+The hours are the ones you enter, in plain words ("Mon-Fri 7am-5pm; Sat-Sun
+8am-4pm"); the Pi works out open or closed from its own clock. Each place
+also carries a link that opens a web search for it, where the search engine
+shows what this cannot: how busy it is at the moment.
+
+With a Google key (FRAMEDRIVE_GOOGLE_KEY) the hours come from Google's Places
+service instead, once a day for each place, including holiday hours for the
+week ahead, along with the address Google has for it. Typed hours are then the
+fallback. Google bills per lookup beyond a free monthly allowance, so the
+lookups are counted and stop short of it.
+"""
+
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
+FILE = DATA / "places.json"
+# Words added to each place's name when searching for it, e.g. the name of your town.
+NEAR = (os.environ.get("FRAMEDRIVE_PLACES_NEAR") or os.environ.get("FRAMEDRIVE_WEATHER_NAME") or "").strip()
+SEARCH = (os.environ.get("FRAMEDRIVE_PLACES_SEARCH") or "https://www.google.com/search?q=").strip()
+MAX_PLACES = 24
+
+GOOGLE_KEY = (os.environ.get("FRAMEDRIVE_GOOGLE_KEY") or "").strip()
+GOOGLE_FILE = DATA / "places-google.json"
+GOOGLE_API = "https://places.googleapis.com/v1/places"
+GOOGLE_EVERY = 24 * 3600  # seconds between looks at one place's hours
+GOOGLE_KEEP = 3 * 86400  # seconds Google's hours are trusted without a fresh look
+GOOGLE_MONTHLY = 900  # lookups of hours a month: Google's free allowance for them is 1,000
+
+DAYS = ("mo", "tu", "we", "th", "fr", "sa", "su")
+DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+TOKEN = re.compile(
+    r"(?P<all>24\s*/\s*7|every\s*day|daily)"
+    r"|(?P<shut>closed|off)"
+    r"|(?P<day>mon|tue|wed|thu|fri|sat|sun|mo|tu|we|th|fr|sa|su)[a-z]*"
+    r"|(?P<time>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<half>am|pm|a\.m\.|p\.m\.)?"
+    r"|(?P<dash>-|to\b|until\b|till\b)"
+    r"|(?P<sep>[;\n])"
+)
+_lock = threading.Lock()
+
+
+def _minutes(hour, minute, half):
+    if half == "pm" and hour < 12:
+        hour += 12
+    elif half == "am" and hour == 12:
+        hour = 0
+    return hour * 60 + minute
+
+
+def parse_hours(text):
+    """{weekday 0-6: [(opens, closes), ...]} in minutes from midnight, a close
+    past midnight being more than 1440. None if nothing could be read."""
+    text = (text or "").lower().replace("–", "-").replace("—", "-").replace("noon", "12pm").replace("midnight", "12am")
+    week, days, times, span_from, pending, found = {}, [], [], None, None, False
+
+    def close_rule():
+        nonlocal days, times, pending, span_from
+        if days and (times or pending == "shut"):
+            for day in days:
+                week[day] = list(times)
+        days, times, pending, span_from = [], [], None, None
+
+    after_dash = False
+    for match in TOKEN.finditer(text):
+        if match["all"]:
+            if times or pending:
+                close_rule()
+            if "24" in match["all"]:
+                close_rule()
+                for day in range(7):
+                    week[day] = [(0, 1440)]
+                found = True
+            else:
+                days = list(range(7))
+        elif match["day"]:
+            if times or pending == "shut":
+                close_rule()
+            day = DAYS.index(match["day"][:2])
+            if after_dash and days:
+                first = days[-1]
+                days += [(first + i) % 7 for i in range(1, (day - first) % 7 + 1)]
+            else:
+                days.append(day)
+        elif match["shut"]:
+            pending, times = "shut", []
+            found = True
+        elif match["time"]:
+            hour, minute = int(match["time"]), int(match["minute"] or 0)
+            half = (match["half"] or "").replace(".", "")
+            if hour > 24 or minute > 59:
+                after_dash = False
+                continue
+            if after_dash and span_from is not None:
+                start_hour, start_minute, start_half = span_from
+                if half and not start_half and hour <= 12 and start_hour <= 12:
+                    # "5-11pm" is the evening; "7-5pm" and "11-2pm" start in the morning
+                    start_half = half if start_hour < hour or (half == "am" and hour == 12) else "am"
+                opens = _minutes(start_hour, start_minute, start_half)
+                closes = _minutes(hour, minute, half)
+                if closes <= opens and not half and not start_half and hour < 12:
+                    closes += 720  # "7-5": five in the afternoon
+                if closes <= opens:
+                    closes += 1440  # past midnight
+                if not days:
+                    days = list(range(7))
+                times.append((opens, closes))
+                span_from, found = None, True
+            else:
+                span_from = (hour, minute, half)
+        elif match["sep"]:
+            close_rule()
+        after_dash = bool(match["dash"])
+    close_rule()
+    return week if found and week else None
+
+
+def clock(minutes):
+    minutes %= 1440
+    hour, minute = divmod(minutes, 60)
+    return f"{hour % 12 or 12}{f':{minute:02d}' if minute else ''} {'am' if hour < 12 else 'pm'}"
+
+
+def status(week, now=None):
+    """(open?, a line saying until when or from when, today's hours in words)."""
+    if week is None:
+        return None, "Hours not entered", ""
+    t = time.localtime(now)
+    day, minute = t.tm_wday, t.tm_hour * 60 + t.tm_min
+    today = " and ".join(f"{clock(a)} – {clock(b)}" for a, b in week.get(day, [])) or "Closed today"
+    for start, end in week.get((day - 1) % 7, []):  # still open from last night
+        if end > 1440 and minute < end - 1440:
+            return True, f"Open · closes {clock(end)}", today
+    for start, end in week.get(day, []):
+        if start <= minute < end:
+            return True, ("Open all day" if (start, end) == (0, 1440) else f"Open · closes {clock(end)}"), today
+    for ahead in range(8):
+        for start, end in sorted(week.get((day + ahead) % 7, [])):
+            if ahead or start > minute:
+                when = "" if ahead == 0 else "tomorrow " if ahead == 1 else f"{DAY_NAMES[(day + ahead) % 7]} "
+                return False, f"Closed · opens {when}{clock(start)}", today
+    return False, "Closed", today
+
+
+def load():
+    try:
+        saved = json.loads(FILE.read_text())
+        return [p for p in saved if isinstance(p, dict) and p.get("name")][:MAX_PLACES]
+    except (OSError, ValueError):
+        return []
+
+
+def save(places):
+    """Keep the list. Each entry: name, hours (words), optionally find (other
+    search words, or a whole address to open) and checked (when the hours were last right)."""
+    cleaned = []
+    for place in places[:MAX_PLACES]:
+        name = str(place.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        cleaned.append({"name": name, "hours": str(place.get("hours") or "").strip()[:300],
+                        "find": str(place.get("find") or "").strip()[:300],
+                        "checked": str(place.get("checked") or "").strip()[:40]})
+    with _lock:
+        tmp = FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cleaned, indent=1))
+        os.replace(tmp, FILE)
+    return cleaned
+
+
+def link(place):
+    find = place.get("find") or ""
+    if find.startswith(("http://", "https://")):
+        return find
+    return SEARCH + urllib.parse.quote_plus(find or f"{place['name']} {NEAR}".strip())
+
+
+# --- Hours from Google, when there is a key ------------------------------------
+
+_google = {"month": "", "calls": 0, "places": {}, "problem": "", "started": False}
+
+
+def _ask_google(url, mask, body=None):
+    request = urllib.request.Request(
+        url, data=None if body is None else json.dumps(body).encode(),
+        headers={"X-Goog-Api-Key": GOOGLE_KEY, "X-Goog-FieldMask": mask, "Content-Type": "application/json",
+                 "User-Agent": "FrameDrive"})
+    with urllib.request.urlopen(request, timeout=20) as reply:
+        return json.load(reply)
+
+
+def week_from_google(hours):
+    """Google's opening hours as {weekday 0-6 (Monday first): [(opens, closes)]}.
+    Google counts days from Sunday; a place that never closes has one period with no close."""
+    if not isinstance(hours, dict):
+        return None
+    week = {day: [] for day in range(7)}
+    for period in hours.get("periods") or []:
+        opens, closes = period.get("open"), period.get("close")
+        if not opens:
+            continue
+        if not closes:
+            return {day: [(0, 1440)] for day in range(7)}
+        start = opens.get("hour", 0) * 60 + opens.get("minute", 0)
+        end = closes.get("hour", 0) * 60 + closes.get("minute", 0)
+        end += 1440 * ((closes.get("day", 0) - opens.get("day", 0)) % 7)
+        if end > start:
+            week[(opens.get("day", 0) - 1) % 7].append((start, end))
+    return week
+
+
+def _google_key(place):
+    return place.get("find") or f"{place['name']} {NEAR}".strip()
+
+
+def _google_round():
+    """Look up what is due: each place's id once (free), its hours once a day."""
+    month = time.strftime("%Y-%m")
+    if _google["month"] != month:
+        _google["month"], _google["calls"] = month, 0
+    for place in load():
+        key = _google_key(place)
+        if key.startswith(("http://", "https://")):
+            continue
+        entry = _google["places"].setdefault(key, {})
+        now = time.time()
+        if not entry.get("id") and now - entry.get("searched", 0) > GOOGLE_EVERY:
+            entry["searched"] = now
+            found = _ask_google(f"{GOOGLE_API}:searchText", "places.id", {"textQuery": key}).get("places") or []
+            entry["id"] = found[0]["id"] if found else ""
+        if entry.get("id") and now - entry.get("at", 0) > GOOGLE_EVERY:
+            if _google["calls"] >= GOOGLE_MONTHLY:
+                _google["problem"] = f"This month's {GOOGLE_MONTHLY} free lookups are used; using the hours already held"
+                continue
+            _google["calls"] += 1
+            details = _ask_google(f"{GOOGLE_API}/{entry['id']}",
+                                  "displayName,formattedAddress,regularOpeningHours,currentOpeningHours")
+            entry.update(at=now, address=details.get("formattedAddress", ""),
+                         name=(details.get("displayName") or {}).get("text", ""),
+                         current=details.get("currentOpeningHours"), regular=details.get("regularOpeningHours"))
+    _google["problem"] = _google["problem"] if _google["calls"] >= GOOGLE_MONTHLY else ""
+
+
+def _google_watch():
+    try:
+        saved = json.loads(GOOGLE_FILE.read_text())
+        _google.update({k: saved[k] for k in ("month", "calls", "places") if k in saved})
+    except (OSError, ValueError):
+        pass
+    while True:
+        try:
+            _google_round()
+        except urllib.error.HTTPError as exc:
+            try:
+                why = json.load(exc)["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                why = str(exc)
+            _google["problem"] = f"Google did not accept the request: {why}"
+            print(f"places: {_google['problem']}", flush=True)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _google["problem"] = f"Could not reach Google ({exc})"
+            print(f"places: {_google['problem']}", flush=True)
+        try:
+            tmp = GOOGLE_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({k: _google[k] for k in ("month", "calls", "places")}))
+            os.replace(tmp, GOOGLE_FILE)
+        except OSError:
+            pass
+        time.sleep(600)
+
+
+def start():
+    """Begin fetching hours from Google in the background, if there is a key."""
+    if GOOGLE_KEY and not _google["started"]:
+        _google["started"] = True
+        threading.Thread(target=_google_watch, daemon=True, name="places").start()
+
+
+def google_state():
+    """For the page: whether Google is in use, and what is wrong if anything."""
+    return {"on": bool(GOOGLE_KEY), "problem": _google["problem"], "lookups": _google["calls"]}
+
+
+def board(now=None):
+    """What the page shows for each place."""
+    rows = []
+    for place in load():
+        week = parse_hours(place.get("hours"))
+        checked, where = place.get("checked", ""), ""
+        held = _google["places"].get(_google_key(place)) if GOOGLE_KEY else None
+        if held and held.get("at") and time.time() - held["at"] < GOOGLE_KEEP:
+            from_google = week_from_google(held.get("current") or held.get("regular"))
+            where = ", ".join(part.strip() for part in (held.get("address") or "").split(",")[:2])
+            if from_google is not None:
+                week = from_google
+                checked = time.strftime("%b %-d", time.localtime(held["at"])) + " (Google)"
+        is_open, line, today = status(week, now)
+        if week is None and place.get("hours"):
+            line = "Hours not understood"
+        rows.append({**place, "open": is_open, "line": line, "today": today, "link": link(place),
+                     "checked": checked, "where": where})
+    return rows

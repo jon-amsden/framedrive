@@ -1,27 +1,39 @@
 # FrameDrive
 
-Turns a Raspberry Pi into a USB memory stick for a Samsung Frame TV, with a web
-page on your home network for managing the photos on it. The TV needs no
-network connection: it only ever sees a read-only USB drive. With an HDMI cable
-as well, the same page appears on the TV itself and the TV's own remote drives
-it.
+Puts a Raspberry Pi behind a Samsung Frame TV as a small appliance you steer
+with the TV's own remote: an art store for the TV's Art Mode, a live map of
+your buses, and the weather. The Pi shows its page on one of the TV's HDMI
+inputs, and puts pictures into Art Mode over your home network.
 
 ```
-phone / laptop ──Wi-Fi──▶ Pi web page ──▶ photo library on the SD card
-                             │                 │  "Push to TV"
-          the same page,     │                 ▼
-          full-screen        ▼            FAT32 drive image (read-only)
-   TV ◀──HDMI cable── browser on the Pi        │
-   TV ◀──USB cable─────────────────────────────┘
+            TV remote ──HDMI-CEC──▶┐
+   TV ◀──HDMI cable── the page, full-screen, drawn by the Pi
+   TV ◀──home network── pictures for Art Mode: added, shown, removed
+phone / laptop ──Wi-Fi──▶ the same page in a browser
 ```
+
+| Screen | What it is |
+|---|---|
+| **My photos** | Your library on the Pi. Everything in it is sent to the TV for Art Mode |
+| **Explore** | Open collections to add pictures from: museums, Wikimedia, NASA and more |
+| **On the TV** | Everything in the TV's My Photos, wherever it came from: show one, or remove it |
+| **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
+| **Weather** | Now, the next day, the week, a radar loop, and any official alert in force |
+| **Traffic** | The roads coloured by how fast they are moving, at three scales |
+| **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
+| **Pi** | The Pi's own temperature, load and memory, now and as graphs |
 
 ## Status
 
-A personal project, shared as is. The Pi side runs on a Raspberry Pi 4: it
-installs itself, serves the web page, and presents the USB drive. It has been
-used with one Samsung Frame: the TV reads the drive and imports from it, the
-page shows on the TV screen and follows the remote, and the Pi can do the
-import itself. Other TVs and model years are untested.
+A personal project, shared as is. It runs on a Raspberry Pi 4 and has been
+used with one Samsung Frame (a 2024 model). Checked there: the page on the TV
+screen following the remote, and adding, listing, showing and removing Art
+Mode pictures over the network. Other TVs and model years are untested.
+
+Earlier versions made the Pi a USB memory stick for the TV. That is gone:
+the TV now gets its pictures over the network, and the Pi needs no USB cable
+to it. The last version that worked that way is commit `0168035`.
+
 Not affiliated with or endorsed by Samsung or Raspberry Pi; pictures you add
 from the collections in Explore keep their own licences.
 
@@ -30,171 +42,23 @@ from the collections in Explore keep their own licences.
 FrameDrive is meant for a home network you trust, and nothing else.
 
 - The web page has **no login by default**. Anyone on your network can add or
-  delete photos and shut down the Pi. `FRAMEDRIVE_PASSWORD` adds a password,
-  but the page is plain HTTP, so the password crosses your network unencrypted.
+  delete photos, change what the TV shows, and shut down the Pi.
+  `FRAMEDRIVE_PASSWORD` adds a password, but the page is plain HTTP, so the
+  password crosses your network unencrypted.
 - The page on the TV screen never asks for the password: whoever holds the
   remote can do everything the page can.
 - **Never expose it to the internet** (no port forwarding).
+- The Pi talks to the TV through Samsung's unencrypted, undocumented Art Mode
+  service, which on the TV this was written against asks for no pairing.
 - `card/prepare-card.sh` creates a `pi` user with password SSH login and full
   admin rights. Choose a real password.
 - The code has had no independent security review.
 
-## What to expect on the TV
-
-The Frame cannot show Art Mode pictures straight off a USB drive. It copies
-them into its own memory first, and that step is done with the remote:
-
-1. In the web page, add photos and press **Push to TV**. The TV sees the drive
-   unplug and plug back in, and shows what is on it. (If it does not: Art Mode →
-   **My Collection** or **My Photos** → the USB drive.)
-2. On the TV, open the folder **New photos**, set **Filter By** to **Photos**,
-   choose **Options** → **Send to Art Mode**, then **Select All** and **Send**.
-   (The names are from one Frame; other model years word their menus differently.)
-
-So the Pi replaces carrying a memory stick back and forth. It can also do step
-2 for you: see [Saving the new photos automatically](#saving-the-new-photos-automatically).
-
-The TV cannot tell which photos it has already saved: save one twice and it
-keeps two copies. So the drive sorts the photos into folders by when they were
-first pushed:
-
-| Folder on the drive | Holds |
-|---|---|
-| `New photos` | Only the photos added by the latest push. Missing if that push added none |
-| `Pushed 2026-11-28 10.15` | One folder for each of the four pushes before that |
-| `Pushed earlier` | Everything older |
-
-Save only from `New photos` and nothing is saved twice. A photo you crop again
-counts as new, and the TV keeps its old version until you remove it there.
-Photos deleted in the web page leave the drive, but stay in the TV's memory
-until removed there. The TV's memory is limited (people report a few hundred
-photos).
-
-**Before setting up the Pi, try this with an ordinary USB stick** holding two
-or three JPEGs. If the TV's menus do what you want with a stick, the Pi will
-behave the same way.
-
-### Saving the new photos automatically
-
-Off by default. With `FRAMEDRIVE_AUTO_IMPORT=on` (see [Settings](#settings)),
-the Pi does step 2 itself. After a push it presses the TV's buttons to send
-everything in **New photos** to Art Mode, then leaves the TV's USB screen,
-which puts the TV back where it was: on the FrameDrive page, if that is where
-you pressed Push to TV. Allow about a minute, and leave the remote alone
-meanwhile. A push that adds no photos only leaves the USB screen.
-
-It does this over the same USB cable: the Pi presents a keyboard to the TV
-alongside the drive, and types arrow keys, Enter and Escape.
-
-Know what you are turning on:
-
-- **It works blind.** The Pi cannot see the TV's screen. It replays the
-  presses that do the job on one Samsung Frame, with fixed pauses. On another
-  model, or after a TV software update that moves a menu item, the same
-  presses can land on other buttons. Watch the first few pushes. The presses
-  are `IMPORT_STEPS` in `system/framedrive-usb`.
-- **It cannot tell whether it worked**, unless you also
-  [let it ask the TV](#letting-the-pi-ask-the-tv). Without that, the page says
-  the buttons were pressed, never that the photos were saved. Check
-  **My Photos** on the TV.
-- **The TV has to be on** (showing a picture or Art Mode). If it does not
-  start reading the drive within 20 seconds, the Pi presses nothing and the
-  page says so. The photos stay in **New photos**, and the next push tries
-  again; or save them by hand.
-- **Mats are the TV's business.** The TV gives saved photos its default mat.
-  The Pi can only turn that off if it can ask the TV (below).
-
-| What the Pi presses | What it does on the TV |
-|---|---|
-| OK | Opens the first folder, **New photos** |
-| Down, Down, OK, Down, Down, OK | **Filter By** → **Photos** (sending is greyed out without it) |
-| Down, Down, Right, Right, OK, Down, OK | **Options** → **Send to Art Mode** |
-| Down, Down, OK, Right, OK | **Select All**, **Send** |
-| OK | **Close**, after a pause for the copy: until then that button is **Cancel** |
-| Return | Back to the list of folders |
-| Return, Left, OK | **Exit** the USB screen |
-
-### Letting the Pi ask the TV
-
-Optional, and only used together with automatic saving. If the TV is on your
-network, put its address in `FRAMEDRIVE_TV_ADDRESS`. The Pi then asks the TV's
-own Art Mode service what is in **My Photos** before and after, and:
-
-- does not press anything if the TV says it is in standby;
-- waits until the new photos are in the TV's list before pressing **Close**,
-  rather than waiting a fixed time;
-- reports what happened as the TV sees it: how many photos it saved;
-- turns the mat off on the photos it saved;
-- says so if photos the TV held before are gone afterwards. One TV kept
-  **My Photos** at the same size however much was added, and gave new photos
-  the place of ones it already held. FrameDrive cannot prevent that; it can
-  only tell you.
-
-If the TV does not answer, the push carries on as it would without the address.
-
-This uses Samsung's unencrypted, undocumented "art-app" service on port 8001,
-which on the TV it was written against (a 2024 Frame) asks for no pairing. It
-may differ or be missing on other models and after TV updates. Give the TV a
-fixed address in your router, or the setting will go stale.
-
-## The bus picture
-
-Off by default. A picture for Art Mode that shows where your buses are: a map
-of the routes that call at the stops you name, every bus on those routes with
-the place it is heading for, and the next arrivals at each of your stops. It
-is drawn dark, because large light areas glare on a TV in Art Mode.
-
-Using it is choosing a picture:
-
-1. The Pi keeps one picture called **Buses** in **My Photos** on the TV.
-2. Choose it in Art Mode. Within about ten seconds the live picture takes its
-   place, and the Pi redraws it every minute.
-3. Choose any other picture and the Pi removes its live picture and goes
-   quiet. Left alone, it stops after 30 minutes and puts back the picture that
-   was showing before.
-
-To turn it on, set these in `/etc/framedrive.conf` (see [Settings](#settings))
-and run `sudo systemctl restart framedrive-live`:
-
-- `FRAMEDRIVE_TV_ADDRESS`, the TV's address on your network.
-- `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES` and `FRAMEDRIVE_BUS_ARRIVALS`:
-  your transit agency's timetable (a GTFS zip) and its live vehicle-position
-  and trip-update feeds (GTFS-realtime). Agencies list these on an "open data"
-  or "developers" page. Feeds that need a key in a header are not supported.
-- `FRAMEDRIVE_BUS_STOPS`, the numbers of the stops you use, for example
-  `1234,1240,2051`. The routes that call there are the ones followed.
-- Optionally `FRAMEDRIVE_BUS_HOME`, as `latitude,longitude`, to centre the map
-  there and mark it.
-
-Know what you are turning on:
-
-- **Every update is saved on the TV.** Art Mode shows only pictures the TV has
-  stored, so each new picture (under 1 MB) is written to the TV's own storage
-  and the one before is deleted. That storage is soldered in and wears with
-  writing. This is why there is a time limit, at least 30 seconds between
-  updates, and a ceiling of 300 pictures a day.
-- **It uses up picture numbers.** The TV numbers the pictures in My Photos and
-  does not hand a number out twice. Nobody here has seen what it does when the
-  four digits run out, so the Pi stops loading pictures at number 9900.
-- **It stops if the TV's numbering surprises it.** A new picture should get a
-  number above every one before it. If it does not, the TV may have replaced
-  one of your pictures, and the Pi loads nothing more until you run
-  `sudo systemctl restart framedrive-live`.
-- **It shows what the agency reports.** Positions and arrival times are the
-  agency's own. The picture carries the time of its data, and if the feed goes
-  quiet it says so instead of leaving old buses on the map.
-- **Your choice can lose once.** A picture chosen on the TV in the instant a
-  new live picture appears can be replaced by it. Choose again.
-
-`journalctl -u framedrive-live -e` shows what it is doing. It uses the same
-unofficial Art Mode service as [above](#letting-the-pi-ask-the-tv), and was
-written against one 2024 Frame.
-
 ## On the TV screen
 
-Connect the Pi's HDMI port to the TV as well, and the Pi shows the same page
-full-screen from the moment it starts. Choose the Pi in the TV's list of
-sources (it calls itself **FrameDrive**) and use the TV's remote:
+Connect the Pi's HDMI port to the TV and the Pi shows its page full-screen
+from the moment it starts. Choose the Pi in the TV's list of sources (it calls
+itself **FrameDrive**) and use the TV's remote:
 
 | Remote | Does |
 |---|---|
@@ -204,49 +68,154 @@ sources (it calls itself **FrameDrive**) and use the TV's remote:
 
 This works through HDMI-CEC, which Samsung calls **Anynet+**; it must be on in
 the TV's settings (it usually is). A USB keyboard plugged into the Pi works the
-same way.
+same way. The same page opens in any browser on your network, which is how
+photos of your own get onto the Pi; Settings on the TV shows the address.
 
-On the TV you can browse Explore, search with an on-screen keyboard, add and
-crop pictures, delete them, and press Push to TV. Your own photos still come
-from a phone or computer; Settings on the TV shows the address to open.
-
-What it does not change:
-
-- The HDMI picture is ordinary TV, not Art Mode. Photos still reach Art Mode
-  over the USB cable, so the Pi needs both cables.
-- The import step is still done in the TV's own menu (see above), unless you
-  turn on [saving the new photos automatically](#saving-the-new-photos-automatically).
+The HDMI picture is ordinary TV, not Art Mode: Buses and Weather are screens
+to switch to and look at. Art Mode pictures are what **My photos** and
+**Explore** are for.
 
 It needs a Pi with about 1 GB of memory (a Pi 4 or 5; not a Pi Zero), about
-1 GB more space on the SD card (use a 16 GB card or larger), and on a Pi 4 or 5
-a micro-HDMI cable. The installer switches it on where there is enough memory.
-To switch it off or on, set `FRAMEDRIVE_SCREEN` in `/etc/framedrive.conf` and
-run the installer again.
+1 GB of space on the SD card for the browser (use a 16 GB card or larger), and
+on a Pi 4 or 5 a micro-HDMI cable. Without it (`FRAMEDRIVE_SCREEN=off`, or on
+a small Pi) everything still works from a browser on your network.
 
-## Which Pi works
+## Pictures for Art Mode
 
-The Pi has to act as a USB *device*, and only some models can:
+Set `FRAMEDRIVE_TV_ADDRESS` to the TV's address on your network (give the TV a
+fixed address in your router). From then on the Pi keeps the TV in step with
+**My photos**:
 
-| Model | Works? | Port to connect to the TV |
-|---|---|---|
-| Pi Zero, Zero W, Zero 2 W | Yes, the easy case | micro-USB port marked **USB** (not PWR) |
-| Pi 4, Pi 5 | Yes, with a catch | the **USB-C power port**, the only one that can do it |
-| Pi 3A+ | Yes | the USB-A port, with an A-to-A cable |
-| Pi 3B, 3B+, 2B, B+ | **No** | USB ports are host-only |
+- A picture you add is sent to the TV, a few seconds each, and appears in
+  **My Photos** in Art Mode with no mat.
+- A picture you delete is removed from the TV. One you crop again is replaced.
+- If the TV is off, the changes wait until it is on.
+- **Show on the TV** makes Art Mode choose a picture.
+- **On the TV** lists everything the TV holds, including pictures from a phone
+  or a USB stick, with previews, and can remove any of them.
 
-Check yours with `cat /proc/device-tree/model`.
+Know what this rests on:
 
-Pi 4 / Pi 5 catch: the USB-C port is also the power input, and a TV USB port
-(0.5–1 A) cannot power these boards. Use a USB-C power/data splitter, or power
-the Pi through the GPIO header or a PoE HAT and use the USB-C port for data only.
+- **An unofficial service.** It is the one Samsung's own phone app uses, on
+  port 8001. It may differ or be missing on other models, and Samsung has
+  changed it between model years.
+- **Every picture added is a write to the TV's storage**, which is soldered in
+  and wears with writing. Adding art is occasional, so this is small; it is the
+  reason the Buses and Weather screens are drawn on the Pi's own HDMI picture
+  and never stored on the TV.
+- **Picture numbers.** The TV numbers its pictures and never hands a number out
+  twice. One TV was seen to give a new picture the number of an existing one,
+  which was then gone. So the Pi checks that every picture it sends gets a
+  number above all the others, and stops sending if one does not (restart
+  `framedrive-web` to try again). It also stops at number 9900: nobody here
+  has seen what the TV does when four digits run out.
+- **Pictures an earlier version put on the TV by USB** stay there, but the Pi
+  cannot tell which TV picture each one is. They are not sent again; remove
+  them under **On the TV** if you want them gone.
 
-A Pi Zero can usually run from the TV's USB port alone. If the TV cuts power to
-its USB ports in standby, the Pi loses power abruptly each time; if that
-happens, power the Pi separately.
+## Buses
+
+A map around your stops: the streets, the routes that call at the stops you
+name in colour (side by side where they share a street), every bus on those
+routes with the place it is heading for, and the next arrivals at each stop.
+It redraws every 20 seconds while you are looking at it.
+
+Set in `/etc/framedrive.conf`:
+
+- `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES` and `FRAMEDRIVE_BUS_ARRIVALS`:
+  your transit agency's timetable (a GTFS zip) and its live vehicle-position
+  and trip-update feeds (GTFS-realtime). Agencies list these on an "open data"
+  or "developers" page. Feeds that need a key in a header are not supported.
+- `FRAMEDRIVE_BUS_STOPS`, the numbers of the stops you use, for example
+  `1234,1240,2051`.
+- Optionally `FRAMEDRIVE_BUS_HOME`, as `latitude,longitude`, to centre the map
+  there and mark it.
+
+Positions and arrival times are the agency's own. The map carries the time of
+its data, and if the feed goes quiet it says so instead of leaving old buses
+on the map. Streets come from OpenStreetMap, asked for once, for an area
+rounded out to about five kilometres so the request does not say where on the
+map you live; `FRAMEDRIVE_BUS_STREETS=off` leaves them out.
+
+## Weather
+
+Set `FRAMEDRIVE_WEATHER_PLACE` to the latitude and longitude of your town and
+`FRAMEDRIVE_WEATHER_NAME` to what to call it. The forecast comes from
+[Open-Meteo](https://open-meteo.com), which needs no account. Only a rounded
+position is sent, one decimal of latitude and longitude: about ten kilometres.
+
+In Canada the screen also shows, from Environment and Climate Change Canada's
+public servers:
+
+- **Radar**: the last hour or so of the national composite, a frame every six
+  minutes, played over a map of your region. The rain layer above freezing,
+  the snow layer below.
+- **Alerts**: any warning, watch or advisory in force for the place, at the
+  top of the screen (press OK on one to read it) and as a dot on the Weather
+  tab from every other screen.
+
+Both are asked for a box several hundred kilometres across, centred on the
+nearest whole degree; which alerts cover your town is worked out on the Pi.
+The map under the radar is drawn from Natural Earth's public-domain outlines,
+fetched once. `FRAMEDRIVE_RADAR_URL=off` and `FRAMEDRIVE_ALERTS_URL=off` turn
+them off.
+
+## Traffic
+
+How fast the roads are moving, on FrameDrive's own map at three scales:
+**Region**, **City** and **Closer**. The roads are OpenStreetMap's, drawn like
+the bus map; the traffic is TomTom's, laid on top: green is moving freely,
+yellow, orange and red are slower. It redraws every two minutes while you are
+looking at it.
+
+It needs a TomTom key in `FRAMEDRIVE_TOMTOM_KEY`: free from
+developer.tomtom.com with no card, with the Traffic API on the key. Without
+one the roads are drawn with no traffic. The map is centred on
+`FRAMEDRIVE_TRAFFIC_PLACE` (`latitude,longitude`; the weather place if unset),
+rounded to a tenth of a degree. The traffic asked of TomTom is always the same
+two blocks around that point, one for the region and one for the city; the
+closest view is cut out of the city block on the Pi, around the middle of your
+bus stops if you have set any. So TomTom learns the city, and nothing closer.
+
+## Places
+
+A board of the places you care about, each marked open or closed by the Pi's
+own clock, with today's hours and when it next opens or closes. You enter the
+hours yourself, from a browser, one place to a line:
+
+```
+Corner Bakery | Mon-Fri 7am-5pm; Sat 8am-2pm; Sun closed
+Late Bar | Tue-Sun 5pm-2am
+```
+
+Nothing is looked up, so hours that change have to be corrected there; each
+tile shows when its hours were last entered.
+
+With a Google key in `FRAMEDRIVE_GOOGLE_KEY` (a Google Maps Platform key with
+*Places API (New)* enabled; Google requires a billing account to issue one),
+the hours come from Google instead: each place is found once, then its hours
+and address are fetched once a day, including holiday hours for the coming
+week. The hours you typed remain the fallback. Looking up hours is a billed
+request with 1,000 free a month, so FrameDrive counts them and stops at 900.
+Google's service has nothing on how busy a place is. Pressing OK on a place opens a web
+search for it (its name plus `FRAMEDRIVE_PLACES_NEAR`, or the weather name),
+because the search engine shows what this cannot: how busy the place is right
+now. On the TV the remote's Return comes back. A third part on a line, after
+another `|`, replaces the search words, or is opened as is if it is a web
+address.
+
+## Pi
+
+The Pi's temperature, how busy its processor is, its memory and whether its
+power supply is sagging, with graphs over an hour, six hours, a day or a
+week. A reading is taken every ten seconds; a week of one-a-minute readings
+is kept on the SD card. Everything shown is measured by the Pi itself.
 
 ## Install
 
-On the Pi, with Raspberry Pi OS Lite (Bookworm or newer) on your Wi-Fi:
+Any Raspberry Pi with Wi-Fi or Ethernet works for the web page; the page on
+the TV screen wants a Pi 4 or 5. On the Pi, with Raspberry Pi OS Lite
+(Bookworm or newer) on your network:
 
 ```sh
 # from your Mac, in this folder
@@ -255,14 +224,14 @@ scp -r . pi@raspberrypi.local:framedrive
 # on the Pi
 cd framedrive
 sudo ./install.sh
-sudo reboot
 ```
 
-Then open `http://raspberrypi.local` (or the address the installer prints) and
-connect the Pi to the TV. The status pill at the top of the page says whether
-the TV is reading the drive.
+Then open `http://raspberrypi.local` (or the address the installer prints),
+connect the HDMI cable, and put the TV's address in `/etc/framedrive.conf`.
 
-Re-running `install.sh` upgrades the code and keeps photos and settings.
+Re-running `install.sh` upgrades the code and keeps photos and settings. Coming
+from a version that was a USB drive, it removes the drive parts, and the USB
+cable to the TV can be unplugged.
 
 ### Pushing code changes to a running Pi
 
@@ -272,11 +241,9 @@ Re-running `install.sh` upgrades the code and keeps photos and settings.
 ```
 
 It copies the code over SSH, re-runs the installer, and checks that what the
-Pi is running matches this folder. It takes about ten seconds, keeps photos and
-settings, and leaves a drive the TV is reading connected. It asks for the Pi's
-password once. The first push to a Pi that does not have the TV screen yet
-downloads a browser onto it and takes several minutes. The page on the TV
-reloads itself after a push.
+Pi is running matches this folder. It takes about ten seconds and keeps photos
+and settings. It asks for the Pi's password once. The page on the TV reloads
+itself after a push.
 
 On a Mac, run it from the Terminal app. VS Code's built-in terminal is blocked
 from the local network ("No route to host") until you allow Visual Studio Code
@@ -303,39 +270,30 @@ afterwards, write the card again, or log in and use `sudo nmtui`.
 
 ## Using it
 
-- **Add photos**: button or drag and drop. Each photo is rotated upright,
-  converted to sRGB, and saved as a baseline JPEG, the format the TV reads most
-  reliably.
-- **No mat needed**: every photo on the drive is cropped and resampled to
-  exactly the TV's resolution (3840×2160 unless you change it), so it fills the
-  screen. *New pictures* chooses the starting point: **Fill the screen** crops
-  the edges; **Show the whole picture** keeps everything and bakes bars of a
-  colour you choose into the image. A TV may still put its default mat on
-  photos it saves; that is the TV's setting for each photo, which the Pi can
-  turn off only if it can [ask the TV](#letting-the-pi-ask-the-tv).
-- **Adjust the crop**: click any photo. The box in the editor has the TV's
-  proportions and shows exactly what the TV will show. Drag to move, scroll or
-  pinch (or use the slider or + and −) to zoom, then **Save**. You can change
-  it again at any time without losing quality, because the Pi keeps the
-  original and re-renders from it. The editor warns when a crop is zoomed in so
-  far that it will look soft.
+- **Add photos**: from a browser, with the button or drag and drop. Each photo
+  is rotated upright, converted to sRGB, and saved as a baseline JPEG.
+- **No mat needed**: every photo is cropped and resampled to exactly the TV's
+  resolution (3840×2160 unless you change it), so it fills the screen. *New
+  pictures* chooses the starting point: **Fill the screen** crops the edges;
+  **Show the whole picture** keeps everything and bakes bars of a colour you
+  choose into the image.
+- **Adjust the crop**: open any photo. The box in the editor has the TV's
+  proportions and shows exactly what the TV will show. Move and zoom, then
+  **Save**. You can change it again at any time without losing quality,
+  because the Pi keeps the original and re-renders from it. The editor warns
+  when a crop is zoomed in so far that it will look soft.
 - **Delete**: tick photos, then Delete; or open a photo and press Delete there.
-- **Push to TV**: nothing reaches the drive until you press this, so the TV is
-  not interrupted while you are still adding photos. Tiles marked *not pushed*
-  are not on the drive yet.
+  It is removed from the TV too.
 - **Settings**: how new pictures are fitted to the screen, and **Shut down /
   Restart**. Use Shut down before unplugging the Pi; cutting power while it is
-  running can damage the SD card. After a shut down, unplug and replug the
-  power to turn it on again.
-- **Keyboard**: once you are moving with Tab, the arrow keys move the highlight
-  to the nearest control in that direction, as the TV remote does.
+  running can damage the SD card.
 
 ## Explore: finding pictures online
 
 The **Explore** tab searches open collections and adds pictures to *My photos*.
-Click a result to see it in the same crop editor, choose what the TV will show,
-and press **Add to my photos**; or press **Add** on a tile to take it with the
-*New pictures* setting. Nothing reaches the TV until you press **Push to TV**.
+Open a result to see it in the crop editor, choose what the TV will show, and
+press **Add to my photos**; or press **Add** on a tile to take it with the
+*New pictures* setting. It is then sent to the TV like any other photo.
 
 | Collection | What is in it | Feeds to browse | Largest size it gives |
 |---|---|---|---|
@@ -350,85 +308,66 @@ and press **Add to my photos**; or press **Add** on a tile to take it with the
 | Cleveland Museum of Art | Open-access (CC0) works | | About 3400 px |
 | Internet Archive | A mixed bag of scans and photographs; many items have no usable picture | | Full original, up to 80 MB |
 
+
 A collection with feeds shows one as soon as you select it, with no search
 needed; type in the search box to search instead, and clear it to go back.
 *Landscape only* hides portrait pictures where the size is known.
 
-The Pi does the searching and downloading, so it needs internet access; the TV
-still needs none. The Pi only downloads from these collections' own servers.
-To add a collection, add `search` and `resolve` functions (and optionally
-feeds) to `app/sources.py` and list its image host in `DOWNLOAD_HOSTS`.
+The Pi only downloads from these collections' own servers. To add a
+collection, add `search` and `resolve` functions (and optionally feeds) to
+`app/sources.py` and list its image host in `DOWNLOAD_HOSTS`.
 
 ## Settings
 
-`/etc/framedrive.conf`, then `sudo systemctl restart framedrive-web`:
+In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web`.
 
 | Setting | Meaning |
 |---|---|
-| `FRAMEDRIVE_IMAGE_SIZE_MB` | Size of the drive the TV sees. Each picture is stored three times (original, display-sized photo, drive), so allow about four times this on the SD card. |
-| `FRAMEDRIVE_DISPLAY` | The TV panel's resolution, default `3840x2160`. Every photo is rendered at exactly this size. Use `2160x3840` for a portrait-mounted TV. Photos already in the library keep their size until you open and save them. |
-| `FRAMEDRIVE_PORT` | Web page port (default 80). |
-| `FRAMEDRIVE_PASSWORD` | Optional password for the web page; any username. Sent unencrypted over your LAN. Not asked for on the TV screen. |
+| `FRAMEDRIVE_DISPLAY` | The TV panel's resolution, `3840x2160` by default. Every photo is rendered to exactly this size. |
+| `FRAMEDRIVE_PORT` | Port for the web page, 80 by default. |
+| `FRAMEDRIVE_PASSWORD` | Optional password for the web page; any username. Sent unencrypted over your network. Not asked for on the TV screen. |
 | `FRAMEDRIVE_SCREEN` | `on` or `off`: show the page on the TV screen over HDMI. Run `sudo ./install.sh` again after changing it. |
-| `FRAMEDRIVE_AUTO_IMPORT` | `on` or `off` (default): after a push, press the TV's buttons to save the new photos into Art Mode. Read [what it does](#saving-the-new-photos-automatically) first. Takes effect on the next push. |
-| `FRAMEDRIVE_TV_ADDRESS` | Optional: the TV's address on your network, for [confirming what it saved and turning mats off](#letting-the-pi-ask-the-tv). Empty (default): the Pi never contacts the TV. Takes effect on the next push. |
-| `FRAMEDRIVE_BUS_STOPS` | Stop numbers for [the bus picture](#the-bus-picture), separated by commas. Empty (default): off. |
-| `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Addresses of your transit agency's timetable (GTFS zip) and live feeds (GTFS-realtime vehicle positions and trip updates). |
-| `FRAMEDRIVE_BUS_HOME` | Optional `latitude,longitude` to centre the bus map on and mark as home. Empty: the middle of your stops. |
-| `FRAMEDRIVE_BUS_EVERY`, `FRAMEDRIVE_BUS_MINUTES` | Seconds between updates of the bus picture (default 60, at least 30) and minutes until it stops by itself (default 30). |
-| `FRAMEDRIVE_BUS_THEME` | `dark` (default) or `light`. |
+| `FRAMEDRIVE_TV_ADDRESS` | The TV's address on your network, for [Art Mode pictures](#pictures-for-art-mode). Empty: the Pi never contacts the TV. |
+| `FRAMEDRIVE_BUS_STOPS`, `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Your stops and your transit agency's data, for [Buses](#buses). Empty stops: off. |
+| `FRAMEDRIVE_BUS_HOME`, `FRAMEDRIVE_BUS_WIDTH_KM`, `FRAMEDRIVE_BUS_THEME`, `FRAMEDRIVE_BUS_STREETS` | Optional: where the bus map is centred, how many kilometres wide it is (8), `dark` or `light`, and `off` for no streets. |
+| `FRAMEDRIVE_WEATHER_PLACE`, `FRAMEDRIVE_WEATHER_NAME` | Your town's `latitude,longitude` and its name, for [Weather](#weather). Empty: off. |
+| `FRAMEDRIVE_RADAR_URL`, `FRAMEDRIVE_ALERTS_URL` | `off` to leave the radar or the alerts out of the Weather screen. |
+| `FRAMEDRIVE_GOOGLE_KEY` | Optional Google key for the [Places](#places) screen's hours. Empty: only the hours you type in. |
+| `FRAMEDRIVE_PLACES_NEAR` | Optional words added to a place's name when searching for it, such as your town. The weather name if unset. |
+| `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
 
 ## How it is put together
 
 | Piece | Runs as | Job |
 |---|---|---|
-| `framedrive-web.service` → `/opt/framedrive/framedrive_web.py` (+ `sources.py` for Explore) | `framedrive` (unprivileged, sandboxed) | Web page and library in `/var/lib/framedrive`: `masters/` (originals), `photos/` (display-sized, what the TV gets), `meta/` (each photo's crop) |
-| `framedrive-sync.path` | systemd | Watches for the web page's "push" request file |
-| `framedrive-sync.service` → `framedrive-usb sync` | root | Unplugs from the TV, copies the library into `/var/lib/framedrive-usb/usb.img`, plugs back in. With `FRAMEDRIVE_AUTO_IMPORT=on`, then types on the USB keyboard it presents to the TV |
-| `framedrive-usb.service` → `framedrive-usb attach` | root | Presents the drive at boot, as a USB gadget built in `/sys/kernel/config/usb_gadget/framedrive` |
-| `framedrive-power.path` → `framedrive-usb power` | root | Shuts down or restarts the Pi when the web page asks |
+| `framedrive-web.service` → `/opt/framedrive/framedrive_web.py` | `framedrive` (unprivileged, sandboxed) | The page and the library in `/var/lib/framedrive`: `masters/` (originals), `photos/` (display-sized, what the TV gets), `meta/` (each photo's crop) |
+| `tvart.py`, `frametv.py` (in the web process) | | Keep the TV's My Photos in step with the library, list and remove what the TV holds |
+| `sources.py` | | The collections in Explore |
+| `buses.py`, `transit.py` | | Fetch the timetable and live feeds, draw the bus map |
+| `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |
+| `traffic.py` | | Draw the traffic maps and fetch TomTom's traffic tiles for them |
+| `health.py` | | Read the Pi's own sensors and keep their history |
+| `places.py` | | Your places and their hours, in `places.json` in the data folder |
+| `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
 | `framedrive-kiosk.service` → `cage` → `framedrive-kiosk` → Chromium | `framedrive-kiosk` (unprivileged) | Shows the page full-screen on HDMI, at 1080p, from boot. Takes the place of the text login on the first console |
 | `framedrive-remote.service` → `framedrive-remote` → `cec-client` | root | Turns the TV remote's buttons (HDMI-CEC) into key presses on a virtual keyboard |
-| `framedrive-live.service` → `framedrive-live` (+ `transit.py`, `frametv.py`) | `framedrive` (unprivileged, sandboxed) | [The bus picture](#the-bus-picture): watches which picture the TV shows, draws the live one and stores it on the TV. Keeps the timetable and its notes in `/var/lib/framedrive/live` |
 
-The web process cannot touch the drive image or the USB gadget; it can only ask
-for a sync. The drive image is a disposable copy and is rebuilt automatically
-if it is missing or damaged. The page on the TV is the ordinary page opened
-with `?tv`, which makes it larger, always dark, and steered by arrow keys.
+The page on the TV is the ordinary page opened with `?tv`, which makes it
+larger, always dark, and steered by arrow keys.
 
 ## Troubleshooting
 
 ```sh
-sudo framedrive-usb status              # last sync result, whether the gadget is loaded
-journalctl -u framedrive-sync -u framedrive-usb -u framedrive-web -e
-cat /sys/class/udc/*/state              # "configured" = the TV is talking to the drive
+journalctl -u framedrive-web -e         # lines starting "tv:", "buses:" and "weather:" say what went wrong
+curl http://TV-ADDRESS:8001/api/v2/     # from the Pi: does the TV answer, and is its PowerState "on"?
 ```
 
-- **"USB drive mode unavailable"**: not rebooted since install, or this model /
-  port cannot do gadget mode (see the table above).
-- **"Not plugged into the TV"**: wrong port on the Pi, or a charge-only cable.
-- **TV shows nothing after a push**: open the TV's source list / Connected
-  Devices and pick the USB drive, or unplug and replug the cable once.
-
-Saving the new photos automatically:
-
-```sh
-journalctl -u framedrive-sync -e        # "TV: ..." for each step it pressed, then "TV reports: ..." if it could ask the TV
-ls /sys/kernel/config/usb_gadget/framedrive/functions   # hid.0 = the Pi is also a keyboard to the TV
-```
-
-- **The TV ends up somewhere odd, or nothing is saved**: its menus differ from
-  the ones the presses were recorded on. Push a photo and watch the TV: the
-  step where it goes wrong is the one to change in `IMPORT_STEPS`
-  (`system/framedrive-usb`). Turn the setting off meanwhile.
-- **"the TV did not start reading the drive"**: the TV was off, or the cable is
-  in a port that only charges. The photos stay in **New photos**; push again.
-- **"The TV is not listening to the Pi's keyboard"**: the TV accepted the drive
-  but not the keyboard that comes with it. This TV cannot be driven this way.
-- **The page still says only that the buttons were pressed**, with
-  `FRAMEDRIVE_TV_ADDRESS` set: the TV did not answer at that address. Look for
-  "TV not asked" in the log, and check the address from the Pi with
-  `curl http://ADDRESS:8001/api/v2/`.
+- **"Can't reach the TV" / "TV is off"**: the TV only answers while it is on
+  (showing a picture or Art Mode). Check the address; give the TV a fixed one.
+- **"Stopped sending"**: see *Picture numbers* under
+  [Pictures for Art Mode](#pictures-for-art-mode).
+- **The bus map has no streets**: the street server did not answer; it is
+  asked again within the hour.
 
 The page on the TV screen:
 
@@ -443,6 +382,10 @@ sudo systemctl stop framedrive-remote && sudo framedrive-remote watch   # print 
   the TV's settings, then look at what `framedrive-remote watch` prints while
   you press buttons. Lines starting `>>` are messages from the TV; none at all
   means the TV is not sending any.
+- **The TV leaves Art Mode and switches to the Pi by itself**: a Pi announces
+  itself to the TV whenever it starts. The installer turns that off with
+  `hdmi_ignore_cec_init=1` in `/boot/firmware/config.txt`; it takes effect from
+  the Pi's next start.
 - **To get the text login back on the screen**: `sudo systemctl stop framedrive-kiosk`.
 
 ## Licence

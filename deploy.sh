@@ -4,8 +4,7 @@
 #   ./deploy.sh                      # to pi@framedrive.local
 #   ./deploy.sh pi@192.168.1.50      # or name the Pi yourself
 #
-# Photos and settings on the Pi are left alone, and a drive the TV is reading
-# stays connected. Asks for the Pi's password once, unless an SSH key is set up.
+# Photos and settings on the Pi are left alone. Asks for the Pi's password once, unless an SSH key is set up.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
@@ -13,10 +12,10 @@ TARGET="${1:-pi@framedrive.local}"
 read -r -a SSH <<<"${FRAMEDRIVE_SSH:-ssh}"   # override to connect some other way
 
 # The files that end up installed, in a fixed order, for the check at the end.
-fingerprint_files=(app/framedrive_web.py app/sources.py app/frametv.py app/transit.py
+fingerprint_files=(app/framedrive_web.py app/sources.py app/frametv.py app/tvart.py app/transit.py
+                   app/buses.py app/weather.py app/health.py app/radar.py app/places.py app/traffic.py
                    app/static/app.js app/static/index.html app/static/style.css
-                   system/framedrive-usb system/framedrive-remote system/framedrive-kiosk
-                   system/framedrive-live)
+                   system/framedrive-power system/framedrive-remote system/framedrive-kiosk)
 local_print="$(cat "${fingerprint_files[@]}" | shasum -a 256 | cut -c1-12)"
 
 echo "Pushing to $TARGET ..."
@@ -30,7 +29,7 @@ if ! output="$(
       rm -rf ~/framedrive && mv ~/framedrive.new ~/framedrive
       sudo bash ~/framedrive/install.sh
       cd /opt/framedrive
-      echo "FINGERPRINT $(cat framedrive_web.py sources.py frametv.py transit.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-usb /usr/local/sbin/framedrive-remote /usr/local/bin/framedrive-kiosk /usr/local/bin/framedrive-live | sha256sum | cut -c1-12)"
+      echo "FINGERPRINT $(cat framedrive_web.py sources.py frametv.py tvart.py transit.py buses.py weather.py health.py radar.py places.py traffic.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-power /usr/local/sbin/framedrive-remote /usr/local/bin/framedrive-kiosk | sha256sum | cut -c1-12)"
       echo "WEB $(systemctl is-active framedrive-web)"
     '
 )"; then

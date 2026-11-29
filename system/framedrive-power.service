@@ -5,4 +5,4 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/framedrive.conf
-ExecStart=/usr/local/sbin/framedrive-usb power
+ExecStart=/usr/local/sbin/framedrive-power

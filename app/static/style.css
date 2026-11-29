@@ -476,3 +476,135 @@ html[data-tv] .viewer-info h2, html[data-tv] #viewer-meta { white-space: nowrap;
 .ask { width: min(30rem, calc(100vw - 1.5rem)); padding: 1.2rem 1.3rem 1.3rem; }
 .ask p { margin: 0 0 1.1rem; }
 .ask .row { justify-content: flex-end; }
+
+/* --- Buses and Weather: screens to look at, not to operate ------------------ */
+
+.screen { padding-top: 0.75rem; }
+body[data-view="buses"] #banner, body[data-view="weather"] #banner,
+body[data-view="traffic"] #banner, body[data-view="pi"] #banner, body[data-view="places"] #banner { display: none; }
+.bus-map {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.weather { display: grid; gap: 1.1rem; max-width: 118rem; margin: 0 auto; }
+.weather .sky {
+  width: 2.6rem; height: 2.6rem;
+  fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+}
+.weather ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.weather li {
+  display: grid; justify-items: center; gap: 0.25rem;
+  padding: 0.7rem 0.3rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+}
+.weather .when { color: var(--muted); }
+.weather .chance { color: var(--accent); min-height: 1.3em; }
+.weather .low, .weather .words { color: var(--muted); }
+.weather .words { text-align: center; font-size: 0.9rem; }
+.weather b { font-size: 1.3rem; font-weight: 600; }
+.weather-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.1rem; align-items: stretch; }
+.weather-left { display: grid; gap: 1.1rem; grid-template-rows: 1fr auto; }
+.weather .now {
+  display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 1.3rem;
+  padding: 1.1rem 1.5rem; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
+}
+.weather .now .sky { width: 6rem; height: 6rem; stroke-width: 1.6; }
+.weather .temp { font-size: 5.2rem; font-weight: 300; line-height: 1; }
+.weather .summary h2 { margin: 0 0 0.3rem; font-size: 1.8rem; font-weight: 500; }
+.weather .summary p { margin: 0.12rem 0; color: var(--muted); }
+.weather .summary .place b { color: var(--text); font-size: 1rem; }
+.weather .hours { grid-template-columns: repeat(8, 1fr); }
+.weather .days { grid-template-columns: repeat(7, 1fr); }
+.weather .credit { text-align: right; }
+
+.alerts { display: grid; gap: 0.5rem; }
+.alert {
+  display: flex; align-items: baseline; gap: 0.9rem; width: 100%; text-align: left;
+  padding: 0.7rem 1.1rem; border-radius: 10px; border: 1px solid var(--line);
+  border-left: 0.6rem solid #e3c341; background: var(--panel); color: var(--text);
+}
+.alert.orange { border-left-color: #e8872d; }
+.alert.red { border-left-color: #d9433b; }
+.alert b { font-size: 1.15rem; }
+.alert span { color: var(--muted); }
+.tabs button[data-alert]:not([data-alert=""])::after {
+  content: ""; display: inline-block; width: 0.6em; height: 0.6em; border-radius: 50%;
+  margin-left: 0.45em; vertical-align: 0.08em; background: #e3c341;
+}
+.tabs button[data-alert="orange"]::after { background: #e8872d; }
+.tabs button[data-alert="red"]::after { background: #d9433b; }
+.ask #ask-text { white-space: pre-line; max-height: 70vh; overflow: auto; }
+
+.radar {
+  position: relative; overflow: hidden; border-radius: 14px; border: 1px solid var(--line);
+  background: #16181c; min-height: 12rem;
+}
+.radar > img { position: absolute; inset: 0; width: 100%; height: 100%; }
+#radar-frame { opacity: 0.85; }
+.radar-place { position: absolute; transform: translate(-50%, -50%); }
+.radar-place i {
+  display: block; width: 0.85rem; height: 0.85rem; border-radius: 50%;
+  background: #ece8de; border: 2px solid #16181c; /* the bus map's mark for "your stops" */
+}
+.radar-place b {
+  position: absolute; left: 1.2rem; top: -0.35rem; font-size: 0.95rem; font-weight: 600; color: #fff; white-space: nowrap;
+  text-shadow: 0 0 4px #0e1116, 0 0 4px #0e1116;
+}
+.radar-clock {
+  position: absolute; left: 0.9rem; top: 0.7rem; padding: 0.2rem 0.6rem; border-radius: 6px;
+  background: rgba(14, 17, 22, 0.8); color: #fff; font-weight: 600;
+}
+.radar > img.radar-legend {
+  inset: auto 0.7rem 0.7rem auto; width: auto; height: 46%; border-radius: 6px; background: #fff;
+}
+.radar-message { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); padding: 1rem; text-align: center; }
+@media (max-width: 70rem) {
+  .weather-top { grid-template-columns: 1fr; }
+  .weather .hours { grid-template-columns: repeat(4, 1fr); }
+  .weather .days { grid-template-columns: repeat(4, 1fr); }
+  .weather .temp { font-size: 4rem; }
+}
+
+/* --- A picture on the TV, with what can be done to it ----------------------- */
+
+.tvpic { max-width: min(46rem, 92vw); }
+.tvpic img { display: block; width: 100%; border-radius: 8px; background: var(--tile); aspect-ratio: 16 / 9; object-fit: contain; }
+.tvpic p { margin: 0.8rem 0; }
+
+/* --- Pi: readings and their graphs -------------------------------------------- */
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.8rem; margin: 1rem 0; }
+.tile-stat {
+  display: grid; gap: 0.15rem; padding: 0.9rem 1.1rem;
+  border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+}
+.tile-stat span, .tile-stat small { color: var(--muted); }
+.tile-stat small { min-height: 1.3em; }
+.tile-stat b { font-size: 1.9rem; font-weight: 600; line-height: 1.15; }
+.tile-stat.good b::before, .tile-stat.bad b::before {
+  content: ""; display: inline-block; width: 0.55em; height: 0.55em; border-radius: 50%;
+  margin-right: 0.4em; vertical-align: 0.12em; background: var(--good);
+}
+.tile-stat.bad b::before { background: var(--danger); border-radius: 2px; }
+.chart-card { margin-bottom: 0.9rem; }
+.chart { position: relative; margin-top: 0.5rem; }
+.chart svg { display: block; width: 100%; height: auto; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .limit { stroke: var(--danger); stroke-width: 1; }
+.chart .tick { fill: var(--muted); font-size: 13px; }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.chart .value { fill: var(--text); font-size: 15px; font-weight: 600; }
+.chart .hair { stroke: var(--muted); stroke-width: 1; }
+.chart-tip {
+  position: absolute; pointer-events: none; padding: 0.3rem 0.6rem; border-radius: 6px;
+  background: var(--raised); border: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; white-space: nowrap;
+}
+.chart-tip b { color: var(--text); }
+
+/* --- Traffic ----------------------------------------------------------------- */
+
+#traffic-zoom { align-items: center; margin-bottom: 0.7rem; }
+#traffic-zoom .note { margin-left: 0.8rem; }

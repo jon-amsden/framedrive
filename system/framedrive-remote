@@ -90,7 +90,7 @@ class Keyboard:
         from evdev import UInput, ecodes
 
         self.ecodes = ecodes
-        names = sorted(set(BUTTONS.values()) | set(VENDOR_BUTTONS.values()))
+        names = sorted(set(BUTTONS.values()) | set(VENDOR_BUTTONS.values()) | {"KEY_LEFTALT", "KEY_LEFT"})
         self.device = UInput(
             {ecodes.EV_KEY: [ecodes.ecodes[name] for name in names]}, name="FrameDrive remote"
         )
@@ -107,6 +107,14 @@ class Keyboard:
         self.device.syn()
         self.device.write(self.ecodes.EV_KEY, code, 0)
         self.device.syn()
+        if name == "KEY_ESC":
+            # Return is also the browser's Back (Alt+Left). FrameDrive's own page
+            # has nowhere to go back to and ignores it; a page it opened, such as
+            # a web search for a place, goes back to FrameDrive.
+            alt, left = self.ecodes.ecodes["KEY_LEFTALT"], self.ecodes.ecodes["KEY_LEFT"]
+            for code, value in ((alt, 1), (left, 1), (left, 0), (alt, 0)):
+                self.device.write(self.ecodes.EV_KEY, code, value)
+                self.device.syn()
 
 
 class Printer:

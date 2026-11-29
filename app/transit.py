@@ -226,9 +226,10 @@ SHORT = {"Avenue": "Ave", "Street": "St", "Road": "Rd", "Drive": "Dr", "Boulevar
 COMPASS = {"North": "N", "South": "S", "East": "E", "West": "W"}
 
 
-def street_query(south, west, north, east):
-    """The Overpass request for every road in a box."""
-    kinds = "|".join(STREET_RANKS)
+def street_query(south, west, north, east, least=1):
+    """The Overpass request for the roads in a box: all of them, or with
+    `least` 2 or 3 only the bigger ones."""
+    kinds = "|".join(kind for kind, rank in STREET_RANKS.items() if rank >= least and (least == 1 or "_link" not in kind))
     return (f'[out:json][timeout:90];way["highway"~"^({kinds})$"]'
             f"({south:.2f},{west:.2f},{north:.2f},{east:.2f});out geom;")
 
@@ -241,7 +242,10 @@ def read_streets(reply):
         rank = STREET_RANKS.get(tags.get("highway"))
         points = [[round(p["lat"], 6), round(p["lon"], 6)] for p in way.get("geometry", [])]
         if rank and len(points) > 1:
-            words = tags.get("name", "").split()
+            name = tags.get("name", "")
+            if tags.get("highway") in ("motorway", "trunk") and tags.get("ref"):
+                name = tags["ref"].split(";")[0].strip()  # "401", not the name nobody uses
+            words = name.split()
             if len(words) > 1 and words[-1] in COMPASS:
                 words[-1] = COMPASS[words[-1]]
             out.append([rank, " ".join(SHORT.get(w, w) for w in words), points])
@@ -275,6 +279,81 @@ class View:
         north = self.lat + self.cy / self.scale / 110.57
         south = self.lat - (self.h - self.cy) / self.scale / 110.57
         return south, west, north, east
+
+
+class MercatorView:
+    """The same, in the projection web maps use, so that map tiles from
+    elsewhere land exactly on top. Defined by the zoom level and the web-map
+    pixel at the picture's top left corner."""
+
+    def __init__(self, zoom, left, top, size, magnify=1.0):
+        self.zoom, self.left, self.top, self.magnify = zoom, left, top, magnify
+        self.w, self.h = size
+        self.cx, self.cy = self.w / 2, self.h / 2
+        self.lat, self.lon = self.where(self.cx, self.cy)
+        self.scale = 256 * 2 ** zoom * magnify / (40075.017 * math.cos(math.radians(self.lat)))  # pixels per km
+
+    def _world(self, lat, lon):
+        n = 256 * 2 ** self.zoom
+        lat = max(min(lat, 85.0), -85.0)
+        return (lon + 180) / 360 * n, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
+
+    def xy(self, lat, lon):
+        x, y = self._world(lat, lon)
+        return (x - self.left) * self.magnify, (y - self.top) * self.magnify
+
+    def where(self, x, y):
+        n = 256 * 2 ** self.zoom
+        wx, wy = self.left + x / self.magnify, self.top + y / self.magnify
+        return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * wy / n)))), wx / n * 360 - 180
+
+    def inside(self, x, y, margin=0):
+        return -margin <= x <= self.w + margin and -margin <= y <= self.h + margin
+
+    def bounds(self):
+        north, west = self.where(0, 0)
+        south, east = self.where(self.w, self.h)
+        return south, west, north, east
+
+
+WATER = (13, 15, 19)  # lakes and sea, on the maps wide enough to have any
+
+
+def plain_map(view, streets, credit="", widths=((1, 3), (2, 7), (3, 11)), mark=None, water=()):
+    """A map of streets alone, in the look of the bus map: for the screens that
+    draw something else on top. `mark` = (lat, lon, words) for a place to point
+    out; `water` = outlines of lakes, each a list of (lat, lon)."""
+    u = view.w / 3840
+    image = Image.new("RGB", (view.w, view.h), PAPER)
+    grain = Image.effect_noise((view.w // 2, view.h // 2), 9).resize((view.w, view.h), Image.BILINEAR)
+    image = Image.blend(image, Image.merge("RGB", (grain, grain, grain)), 0.06)
+    if water:
+        lakes = ImageDraw.Draw(image)
+        for outline in water:
+            points = [view.xy(lat, lon) for lat, lon in outline]
+            if len(points) > 2 and any(view.inside(x, y, 400) for x, y in points):
+                lakes.polygon(points, fill=WATER)
+    for rank, width in widths:
+        lines = []
+        for street_rank, _, points in streets or ():
+            if street_rank == rank:
+                line = [view.xy(lat, lon) for lat, lon in points]
+                if any(view.inside(x, y, 100) for x, y in line):
+                    lines.append(line)
+        _ink_layer(image, view, lines, width * u, STREET if rank == 1 else MAJOR)
+    if streets:
+        _street_names(image, view, streets, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    if mark:
+        x, y = view.xy(mark[0], mark[1])
+        r = 15 * u
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=INK, outline=PAPER, width=max(1, int(3 * u)))
+        if mark[2]:
+            draw.text((x + r + 12 * u, y), mark[2], font=font(44 * u), fill=INK, anchor="lm",
+                      stroke_width=max(1, int(5 * u)), stroke_fill=PAPER)
+    if credit:
+        draw.text((view.w - 30 * u, view.h - 24 * u), credit, font=font(26 * u), fill=SOFT, anchor="rs")
+    return image
 
 
 def _ink_layer(image, view, lines, width, colour):

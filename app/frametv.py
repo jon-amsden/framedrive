@@ -191,15 +191,10 @@ class ArtChannel:
             "event": "art_app_request", "to": "host", "data": json.dumps(body)}}).encode())
         try:
             where = json.loads(self._wait("ready_to_use", 15)["conn_info"])
-            link = socket.create_connection((where["ip"], int(where["port"])), timeout=30)
+            link = self._second_link(where)
         except (KeyError, TypeError, ValueError):
             raise TVError("the TV did not say where to send the picture") from None
         try:
-            if where.get("secured"):
-                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # the TV's own certificate, on the home network
-                context.check_hostname = False
-                context.verify_mode = ssl.CERT_NONE
-                link = context.wrap_socket(link)
             head = json.dumps({"num": 0, "total": 1, "fileLength": len(data), "fileName": "framedrive",
                                "fileType": file_type, "secKey": where["key"], "version": "0.0.1"}).encode()
             link.sendall(len(head).to_bytes(4, "big") + head + data)
@@ -209,6 +204,55 @@ class ArtChannel:
         if not content_id:
             raise TVError("the TV did not name the picture it stored")
         return content_id
+
+    def _second_link(self, where):
+        """The extra connection the TV names for sending or fetching files."""
+        link = socket.create_connection((where["ip"], int(where["port"])), timeout=30)
+        if where.get("secured"):
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # the TV's own certificate, on the home network
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            link = context.wrap_socket(link)
+        return link
+
+    def thumbnails(self, content_ids):
+        """Small previews of pictures the TV holds: {content_id: JPEG bytes}.
+        The TV leaves out the ones it has no preview for."""
+        ident = str(uuid.uuid4())
+        reply = self.ask("get_thumbnail_list", timeout=20,
+                         content_id_list=[{"content_id": content_id} for content_id in content_ids],
+                         conn_info={"d2d_mode": "socket", "connection_id": random.randrange(4 * 1024 ** 3),
+                                    "id": ident})
+        try:
+            link = self._second_link(json.loads(reply["conn_info"]))
+        except (KeyError, TypeError, ValueError):
+            raise TVError("the TV did not say where to fetch the previews") from None
+
+        def take(count):
+            data = b""
+            while len(data) < count:
+                chunk = link.recv(count - len(data))
+                if not chunk:
+                    raise EOFError
+                data += chunk
+            return data
+
+        found = {}
+        try:
+            total, done = 1, 0
+            while done < total:
+                head = json.loads(take(int.from_bytes(take(4), "big")))
+                data = take(int(head["fileLength"]))
+                total, done = int(head["total"]), int(head["num"]) + 1
+                # fileName ends "..._small_<content id>_<n>.jpg"
+                for content_id in content_ids:
+                    if f"_{content_id}_" in head.get("fileName", "") or head.get("fileID") == content_id:
+                        found[content_id] = data
+        except (EOFError, OSError, ValueError, KeyError):
+            pass  # what arrived is still good
+        finally:
+            link.close()
+        return found
 
     def __enter__(self):
         return self

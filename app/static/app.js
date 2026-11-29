@@ -74,104 +74,39 @@ $("ask-no").addEventListener("click", () => $("ask").close("no"));
 // Status and library
 // ---------------------------------------------------------------------------
 
-const TV_LABELS = {
-  connected: ["TV is reading the drive", "good"],
-  asleep: ["Plugged in, TV is asleep", ""],
-  unplugged: ["USB not plugged into the TV", "bad"],
-  detached: ["Drive is switched off", "bad"],
-  unavailable: ["USB drive mode unavailable", "bad"],
-};
+const TV_TONES = { ok: "good", busy: "", off: "", unset: "bad", error: "bad", halted: "bad" };
 
 function renderStatus() {
-  const [label, tone] = TV_LABELS[state.tv] || [state.tv, ""];
-  $("tv").textContent = label;
-  $("tv").className = `pill ${tone}`;
-  $("usage").textContent =
-    `${plural(state.photos.length, "photo")} · ${megabytes(state.used)} of ${megabytes(state.limit)}`;
+  const link = state.tv;
+  const short = { ok: link.art_mode ? "TV is in Art Mode" : "TV is on", busy: "Sending to the TV",
+                  error: "TV problem", halted: "Stopped sending" }[link.state] || link.message;
+  $("tv").textContent = short;
+  $("tv").className = `pill ${TV_TONES[link.state] || ""}`;
+  $("usage").textContent = `${plural(state.photos.length, "photo")} · ${megabytes(state.used)}`;
 
   const banner = $("banner");
-  const push = $("push");
-  const { add, remove } = state.pending;
-  const sync = state.sync;
   const show = (tone, text) => {
     banner.className = `banner ${tone}`;
     $("banner-text").textContent = text;
-    $("banner-done").hidden = tone !== "done";
     banner.hidden = false;
   };
-  push.hidden = true;
-  push.disabled = uploading;
-
-  // With automatic saving on, the instructions for doing it by hand step aside.
-  $("import-auto").hidden = !state.auto_import;
-  $("import-manual").hidden = Boolean(state.auto_import);
-
-  if (sync.state === "syncing") {
-    show("busy", sync.step === "import"
-      ? "The Pi is pressing the TV's buttons to save the new photos. Leave the TV's remote alone until it has finished."
-      : "Updating the drive. The TV will see the USB drive unplug and plug back in.");
-    return;
-  }
-
-  const changes = [];
-  if (add) changes.push(`${plural(add, "photo")} to add`);
-  if (remove) changes.push(`${plural(remove, "photo")} to remove`);
-
-  if (sync.state === "error") {
-    show("error", `Last update failed: ${sync.message}`);
-    push.hidden = false;
-    push.textContent = "Try again";
-  } else if (changes.length) {
-    show("", `Not on the TV's drive yet: ${changes.join(", ")}.`);
-    push.hidden = false;
-    push.textContent = "Push to TV";
-  } else if (
-    // Just pushed: say what to do next, once, until it is dismissed.
-    sync.state === "ok" && sync.at && state.photos.length &&
-    Date.now() / 1000 - sync.at < 1800 && recall("sync-seen") !== String(sync.at)
-  ) {
-    // The TV cannot tell what it has saved before, so the drive keeps the photos
-    // added by this push apart from the rest.
-    const folder = sync.folder || "New photos";
-    const byHand = `On the TV's USB screen, open the folder “${folder}” and save what is in it. The other folders hold photos from earlier pushes, so skip them to avoid saving a photo twice.`;
-    if (sync.new === 0) {
-      show("done", "The drive is up to date. This push added no photos, so there is nothing new to save on the TV.");
-    } else if (sync.new > 0 && sync.imported === "sent" && typeof sync.saved === "number") {
-      // The Pi asked the TV what it holds now, so this is what happened, not a hope.
-      let text = sync.saved >= sync.new
-        ? `The TV saved the ${plural(sync.new, "new photo")} into Art Mode`
-        : `The TV saved ${sync.saved} of the ${plural(sync.new, "new photo")} into Art Mode`;
-      text += sync.saved > 0 && sync.mats >= sync.saved ? ", with no mat." : ".";
-      if (sync.saved < sync.new) text += ` Save the rest by hand from the folder “${folder}” on the TV's USB screen.`;
-      // Seen on a TV whose My Photos stayed the same size however much was added.
-      if (sync.removed > 0) text += ` But ${plural(sync.removed, "photo")} the TV held before ${sync.removed === 1 ? "is" : "are"} no longer in its My Photos: it seems to have made room by dropping ${sync.removed === 1 ? "it" : "them"}.`;
-      show("done", text);
-    } else if (sync.new > 0 && sync.imported === "sent") {
-      // The Pi pressed the buttons but cannot see the screen, so it does not know the outcome.
-      show("done", `The Pi pressed the TV's buttons to save ${plural(sync.new, "new photo")} into Art Mode. Look for ${sync.new === 1 ? "it" : "them"} in My Photos on the TV. If ${sync.new === 1 ? "it is" : "they are"} not there, save by hand from the folder “${folder}” on the TV's USB screen.`);
-    } else if (sync.new > 0 && sync.imported) {
-      // The photos stay "new", so pushing again has another go at saving them.
-      show("done", `${plural(sync.new, "new photo")} on the drive, but the Pi could not save ${sync.new === 1 ? "it" : "them"} on the TV: ${sync.imported}. Turn the TV on and try again, or do it by hand: ${byHand}`);
-      push.hidden = false;
-      push.textContent = "Try again";
-    } else if (sync.new > 0) {
-      show("done", `${plural(sync.new, "new photo")} on the drive. ${byHand}`);
-    } else {
-      show("done", "The drive is up to date. On the TV, open the USB drive and save the new photos.");
-    }
+  $("banner-done").hidden = true;
+  if (link.state === "halted" || link.state === "error") {
+    show("error", link.message);
+  } else if (link.state === "busy") {
+    show("busy", `${link.message}.`);
+  } else if (link.state === "unset") {
+    show("", "No TV is set up yet, so pictures stay on the Pi. Put the TV's network address in FRAMEDRIVE_TV_ADDRESS in /etc/framedrive.conf.");
+  } else if (link.waiting && link.state === "off") {
+    show("", `${plural(link.waiting, "change")} waiting for the TV: they are sent when it is turned on.`);
   } else {
     banner.hidden = true;
   }
 }
 
-$("banner-done").addEventListener("click", () => {
-  remember("sync-seen", String(state.sync.at));
-  renderStatus();
-});
-
 function renderGrid() {
   // Rebuild only when the list itself changed, so polling doesn't cause flicker.
-  const key = state.photos.map((p) => `${p.name}:${p.on_tv ? 1 : 0}`).join("|");
+  const key = state.photos.map((p) => `${p.name}:${p.on_tv}`).join("|");
   if (key !== renderedKey) {
     renderedKey = key;
     const names = new Set(state.photos.map((p) => p.name));
@@ -208,10 +143,10 @@ function renderGrid() {
         });
 
         tile.append(open, box);
-        if (!photo.on_tv) {
+        if (photo.on_tv === "waiting") {
           const tag = document.createElement("span");
           tag.className = "tag";
-          tag.textContent = "not pushed";
+          tag.textContent = "waiting for the TV";
           tile.append(tag);
         }
         return tile;
@@ -266,6 +201,10 @@ async function refresh() {
     renderStatus();
     renderGrid();
     renderAddress();
+    // A weather alert in force shows on the Weather tab, whichever screen is open.
+    const alert = (state.alerts || [])[0];
+    $("tab-weather").dataset.alert = alert ? (alert.colour || "yellow") : "";
+    $("tab-weather").title = alert ? alert.name : "";
     if (poweringDown === "reboot" && Date.now() - poweredAt > 15000) {
       poweringDown = ""; // it answered again after a restart
       $("power-note").textContent = "The Pi has restarted.";
@@ -281,7 +220,7 @@ async function refresh() {
     $("tv").textContent = poweringDown === "poweroff" ? "Pi is off" : "Can't reach the Pi";
     $("tv").className = "pill bad";
   }
-  const busy = state && state.sync.state === "syncing";
+  const busy = state && state.tv.state === "busy";
   pollTimer = setTimeout(refresh, busy ? 1500 : 5000);
 }
 
@@ -324,7 +263,7 @@ async function power(action, question, yes, afterwards) {
 }
 $("restart").addEventListener("click", () => power(
   "reboot",
-  "Restart the Pi? This page will be unavailable for about a minute, and the TV will see the USB drive unplug and come back.",
+  "Restart the Pi? This page will be unavailable for about a minute.",
   "Restart",
   tv ? "Restarting. This screen will come back by itself in about a minute."
      : "Restarting. This page will reconnect by itself in about a minute."
@@ -391,17 +330,6 @@ $("files").addEventListener("change", (event) => {
   event.target.value = "";
 });
 
-$("push").addEventListener("click", async () => {
-  focusFallback(); // the button is about to disappear
-  $("push").disabled = true;
-  try {
-    await api("/api/sync", { method: "POST" });
-  } catch (error) {
-    tell(error.message);
-  }
-  refresh();
-});
-
 async function deletePhotos(names) {
   if (!(await ask(`Delete ${plural(names.length, "photo")} from the Pi?`, "Delete", { danger: true }))) return false;
   try {
@@ -453,10 +381,11 @@ document.addEventListener("visibilitychange", () => {
 // Tabs
 // ---------------------------------------------------------------------------
 
-const VIEWS = ["library", "explore", "settings"];
+const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "places", "pi", "settings"];
 
 function showView(name) {
   currentView = name;
+  document.body.dataset.view = name; // the screens to look at have the page to themselves
   for (const view of VIEWS) {
     $(`view-${view}`).hidden = view !== name;
     $(`tab-${view}`).setAttribute("aria-selected", String(view === name));
@@ -464,8 +393,697 @@ function showView(name) {
   hideKeys();
   history.replaceState(null, "", name === "library" ? location.pathname + location.search : `#${name}`);
   if (name === "explore") startExplore();
+  if (name === "ontv") loadOnTv();
+  showBuses(name === "buses");
+  showWeather(name === "weather");
+  showPi(name === "pi");
+  showTraffic(name === "traffic");
+  showPlaces(name === "places");
 }
 for (const view of VIEWS) $(`tab-${view}`).addEventListener("click", () => showView(view));
+
+// ---------------------------------------------------------------------------
+// On the TV: everything in the TV's My Photos, wherever it came from
+// ---------------------------------------------------------------------------
+
+const onTv = { pictures: [], showing: "", open: null };
+const TV_SOURCES = { usb: "from a USB drive", mobile: "sent over the network" };
+
+async function loadOnTv(fresh = false) {
+  const message = $("ontv-message");
+  if (!onTv.pictures.length) {
+    message.textContent = "Asking the TV…";
+    message.hidden = false;
+  }
+  try {
+    const reply = await api(`/api/tv/pictures${fresh ? "?fresh=1" : ""}`);
+    onTv.pictures = reply.pictures;
+    onTv.showing = reply.showing;
+  } catch (error) {
+    $("ontv-grid").replaceChildren();
+    $("ontv-note").hidden = true;
+    onTv.pictures = [];
+    message.textContent = error.message;
+    message.hidden = false;
+    return;
+  }
+  message.hidden = onTv.pictures.length > 0;
+  message.textContent = "The TV has no pictures in My Photos.";
+  $("ontv-note").hidden = !onTv.pictures.length;
+  $("ontv-note").textContent = `${plural(onTv.pictures.length, "picture")} in My Photos on the TV. Choose one to show it or remove it.`;
+  const focusedAt = [...$("ontv-grid").children].findIndex((tile) => tile.contains(document.activeElement));
+  $("ontv-grid").replaceChildren(...onTv.pictures.map((picture) => {
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "open";
+    open.setAttribute("aria-label", `Picture ${picture.id} on the TV`);
+    const img = document.createElement("img");
+    img.src = `/tv-thumb/${picture.id}.jpg`;
+    img.loading = "lazy";
+    img.alt = "";
+    open.append(img);
+    open.addEventListener("click", () => openTvPicture(picture));
+    tile.append(open);
+    if (picture.id === onTv.showing) {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = "chosen in Art Mode";
+      tile.append(tag);
+    }
+    return tile;
+  }));
+  if (focusedAt >= 0) {
+    const tiles = $("ontv-grid").children;
+    const next = tiles[Math.min(focusedAt, tiles.length - 1)];
+    if (next) focusOn(next.querySelector(".open"));
+    else focusOn($("tab-ontv"));
+  }
+}
+
+function openTvPicture(picture) {
+  onTv.open = picture;
+  $("tvpic-img").src = `/tv-thumb/${picture.id}.jpg`;
+  const source = picture.name ? "added here" : TV_SOURCES[picture.from] || "";
+  $("tvpic-title").textContent = [`${picture.width} × ${picture.height}`, source].filter(Boolean).join(" · ");
+  $("tvpic-status").textContent = "";
+  $("tvpic-status").className = "note";
+  $("tvpic").showModal();
+  focusOn($("tvpic-show"));
+}
+
+async function tvPictureAction(path, doing, done) {
+  const status = $("tvpic-status");
+  status.className = "note";
+  status.textContent = doing;
+  try {
+    await postJson(path, { ids: [onTv.open.id] });
+  } catch (error) {
+    status.className = "note problem";
+    status.textContent = error.message;
+    return false;
+  }
+  status.textContent = done;
+  return true;
+}
+$("tvpic-show").addEventListener("click", async () => {
+  if (await tvPictureAction("/api/tv/show", "Asking the TV…", "Chosen. Art Mode shows it.")) {
+    onTv.showing = onTv.open.id;
+    loadOnTv();
+  }
+});
+$("tvpic-delete").addEventListener("click", async () => {
+  const yes = await ask(
+    onTv.open.name ? "Remove this picture from the TV and from My photos?" : "Remove this picture from the TV? There is no copy of it on the Pi.",
+    "Remove", { danger: true });
+  if (!yes) return;
+  if (await tvPictureAction("/api/tv/delete", "Removing…", "Removed.")) {
+    $("tvpic").close();
+    loadOnTv(true);
+    refresh();
+  }
+});
+$("tvpic-close").addEventListener("click", () => $("tvpic").close());
+$("tvpic").addEventListener("click", (event) => {
+  if (event.target === $("tvpic")) $("tvpic").close();
+});
+
+// ---------------------------------------------------------------------------
+// Buses: a map the Pi draws, fetched again while this screen is showing
+// ---------------------------------------------------------------------------
+
+const BUS_EVERY = 20000;
+let busTimer = null;
+
+async function loadBusMap() {
+  clearTimeout(busTimer);
+  if (currentView !== "buses") return;
+  const message = $("bus-message");
+  const map = $("bus-map");
+  try {
+    const reply = await fetch(`/buses.jpg?t=${Date.now()}`);
+    if (!reply.ok) {
+      const problem = await reply.json().catch(() => ({}));
+      throw new Error(problem.error || "The bus map could not be drawn.");
+    }
+    const picture = URL.createObjectURL(await reply.blob());
+    const old = map.src;
+    map.src = picture;
+    if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    map.hidden = false;
+    message.hidden = true;
+    // Fit the whole map between the tabs and the bottom of the screen.
+    map.style.maxHeight = `${Math.max(200, window.innerHeight - map.getBoundingClientRect().top - 16)}px`;
+  } catch (error) {
+    if (map.hidden) {
+      // Nothing to show yet. A map already on screen stays: it carries its own time.
+      message.textContent = error.message === "Failed to fetch" ? "Can't reach the Pi." : error.message;
+      message.hidden = false;
+    }
+  }
+  if (currentView === "buses") busTimer = setTimeout(loadBusMap, BUS_EVERY);
+}
+
+function showBuses(on) {
+  clearTimeout(busTimer);
+  if (!on) return;
+  if ($("bus-map").hidden) {
+    $("bus-message").textContent = "Drawing the map…";
+    $("bus-message").hidden = false;
+  }
+  loadBusMap();
+}
+
+// ---------------------------------------------------------------------------
+// Weather
+// ---------------------------------------------------------------------------
+
+const WEATHER_EVERY = 5 * 60000;
+let weatherTimer = null;
+
+// Small line drawings, one per kind of weather the forecast names.
+const SKY = {
+  sun: '<circle cx="24" cy="24" r="9"/><path d="M24 4v6M24 38v6M4 24h6M38 24h6M9.9 9.9l4.2 4.2M33.9 33.9l4.2 4.2M9.9 38.1l4.2-4.2M33.9 14.1l4.2-4.2"/>',
+  moon: '<path d="M33 30.5A14 14 0 0 1 17.500 15a14 14 0 1 0 15.500 15.500z"/>',
+  cloud: '<path d="M14 36h20a8 8 0 0 0 1.200-15.900A11 11 0 0 0 14.300 17 9.500 9.500 0 0 0 14 36z"/>',
+  smallSun: '<circle cx="15" cy="15" r="6"/><path d="M15 3v4M3 15h4M6.500 6.500l2.800 2.800M23.500 6.500l-2.800 2.800"/>',
+  smallMoon: '<path d="M21 17a8 8 0 0 1-9-9 8 8 0 1 0 9 9z"/>',
+  lowCloud: '<path d="M16 30h18a7 7 0 0 0 1-13.900A9.500 9.500 0 0 0 16.500 14 8 8 0 0 0 16 30z"/>',
+};
+const DROPS = {
+  rain: '<path d="M17 36l-2 6M25 36l-2 6M33 36l-2 6"/>',
+  drizzle: '<path d="M19 36l-1 3M29 36l-1 3"/>',
+  snow: '<path d="M17 38h.01M25 41h.01M33 38h.01M21 44h.01M29 44h.01" stroke-width="3.500"/>',
+  sleet: '<path d="M18 36l-2 6M32 36l-2 6M25 41h.01" /><path d="M25 41h.01" stroke-width="3.500"/>',
+  storm: '<path d="M26 33l-5 7h6l-3 6"/>',
+  fog: '<path d="M10 36h28M14 42h20"/>',
+};
+function sky(picture) {
+  let inside;
+  if (picture === "clear") inside = SKY.sun;
+  else if (picture === "clear-night") inside = SKY.moon;
+  else if (picture === "partly") inside = SKY.smallSun + SKY.lowCloud;
+  else if (picture === "partly-night") inside = SKY.smallMoon + SKY.lowCloud;
+  else if (picture === "cloud") inside = SKY.cloud;
+  else inside = SKY.lowCloud + (DROPS[picture] || "");
+  return `<svg class="sky" viewBox="0 0 48 48" aria-hidden="true">${inside}</svg>`;
+}
+
+const degrees = (value) => `${Math.round(value)}°`;
+function hourLabel(iso) {
+  const hour = Number(iso.slice(11, 13));
+  return `${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
+}
+function clockLabel(iso) {
+  const hour = Number(iso.slice(11, 13));
+  return `${hour % 12 || 12}:${iso.slice(14, 16)} ${hour < 12 ? "am" : "pm"}`;
+}
+function dayLabel(iso, index) {
+  if (index === 0) return "Today";
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en", { weekday: "short" });
+}
+
+const ALERT_KINDS = { warning: "Warning", watch: "Watch", advisory: "Advisory", statement: "Statement" };
+function untilLabel(seconds) {
+  if (!seconds) return "";
+  const when = new Date(seconds * 1000);
+  const clock = when.toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  const sameDay = when.toDateString() === new Date().toDateString();
+  return ` · until ${sameDay ? clock : `${when.toLocaleDateString("en", { weekday: "short" })} ${clock}`}`;
+}
+
+function paintAlerts(alerts) {
+  $("alerts").hidden = !alerts.length;
+  $("alerts").replaceChildren(...alerts.map((alert) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `alert ${["yellow", "orange", "red"].includes(alert.colour) ? alert.colour : "yellow"}`;
+    const name = document.createElement("b");
+    name.textContent = alert.name;
+    const where = document.createElement("span");
+    where.textContent = `${alert.area}${untilLabel(alert.ends)}`;
+    button.append(name, where);
+    button.addEventListener("click", () => tell(`${alert.name}\n${alert.area}\n\n${alert.text}`));
+    return button;
+  }));
+}
+
+function paintWeather(w) {
+  const today = w.days[0] || {};
+  $("weather-now").innerHTML = `
+      ${sky(w.picture)}
+      <div class="temp">${degrees(w.temp)}</div>
+      <div class="summary">
+        <h2>${w.words}</h2>
+        <p>Feels like ${degrees(w.feels)} · Wind ${w.wind_from} ${Math.round(w.wind)} km/h, gusts ${Math.round(w.gusts)}</p>
+        <p>High ${degrees(today.high)}, low ${degrees(today.low)} · Humidity ${w.humidity}%</p>
+        <p>Sunrise ${clockLabel(today.sunrise)}, sunset ${clockLabel(today.sunset)}</p>
+        <p class="place"><b></b> · as of ${clockLabel(w.time)}</p>
+      </div>`;
+  $("weather-now").querySelector(".place b").textContent = w.name;
+  $("weather-hours").innerHTML = w.hours.filter((_, i) => i % 3 === 0).slice(0, 8).map((h) => `
+    <li><span class="when">${hourLabel(h.time)}</span>${sky(h.picture)}<b>${degrees(h.temp)}</b>
+      <span class="chance">${h.chance >= 20 ? `${h.chance}%` : ""}</span></li>`).join("");
+  $("weather-days").innerHTML = w.days.map((d, i) => `
+    <li><span class="when">${dayLabel(d.date, i)}</span>${sky(d.picture)}
+      <b>${degrees(d.high)}</b><span class="low">${degrees(d.low)}</span>
+      <span class="words">${d.words}</span>
+      <span class="chance">${d.chance >= 20 ? `${d.chance}%` : ""}</span></li>`).join("");
+  paintAlerts(w.alerts || []);
+  $("weather-credit").textContent = w.credit;
+  if (w.radar) showRadar(w.temp < 1 ? "snow" : "rain");
+}
+
+// The radar: a map with the last hour of rain or snow played over it, again and again.
+const radar = { kind: "", times: [], ready: new Map(), index: 0, timer: null, listed: 0, credit: "" };
+
+function radarStep() {
+  clearTimeout(radar.timer);
+  if (currentView !== "weather") return;
+  const shown = radar.times.filter((t) => radar.ready.has(t));
+  if (shown.length) {
+    radar.index = (radar.index + 1) % shown.length;
+    const time = shown[radar.index];
+    $("radar-frame").src = radar.ready.get(time).src;
+    $("radar-clock").textContent = new Date(time).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  }
+  const last = radar.index === shown.length - 1;
+  radar.timer = setTimeout(radarStep, last ? 2500 : 450);
+}
+
+async function showRadar(kind) {
+  const box = $("radar");
+  if (radar.kind === kind && Date.now() - radar.listed < 180000) {
+    if (!radar.timer) radarStep();
+    return;
+  }
+  let listing;
+  try {
+    listing = await api(`/api/radar?kind=${kind}`);
+  } catch (error) {
+    $("radar-message").textContent = error.message;
+    $("radar-message").hidden = false;
+    box.hidden = false;
+    return;
+  }
+  $("radar-message").hidden = true;
+  box.hidden = false;
+  box.style.aspectRatio = `${listing.width} / ${listing.height}`;
+  if (radar.kind !== kind) {
+    radar.ready.clear();
+    $("radar-base").src = "/radar/base.png";
+    $("radar-legend").src = `/radar/legend.png?kind=${kind}`;
+  }
+  radar.kind = kind;
+  radar.listed = Date.now();
+  radar.times = listing.times;
+  radar.credit = listing.credit;
+  $("radar-place").style.left = `${listing.place[0] * 100}%`;
+  $("radar-place").style.top = `${listing.place[1] * 100}%`;
+  $("radar-place").querySelector("b").textContent = listing.name;
+  $("weather-credit").textContent = `${$("weather-credit").textContent.split(" · Radar")[0]} · ${listing.credit}`;
+  for (const time of [...radar.ready.keys()]) if (!listing.times.includes(time)) radar.ready.delete(time);
+  for (const time of listing.times) {
+    if (radar.ready.has(time)) continue;
+    const frame = new Image();
+    frame.onload = () => radar.ready.set(time, frame);
+    frame.src = `/radar/frame.png?kind=${kind}&t=${encodeURIComponent(time)}`;
+  }
+  if (!radar.timer) radarStep();
+}
+
+async function loadWeather() {
+  clearTimeout(weatherTimer);
+  if (currentView !== "weather") return;
+  try {
+    paintWeather(await api("/api/weather"));
+    $("weather").hidden = false;
+    $("weather-message").hidden = true;
+  } catch (error) {
+    if ($("weather").hidden) {
+      $("weather-message").textContent = error.message;
+      $("weather-message").hidden = false;
+    }
+  }
+  if (currentView === "weather") weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
+}
+
+function showWeather(on) {
+  clearTimeout(weatherTimer);
+  clearTimeout(radar.timer);
+  radar.timer = null;
+  if (on) loadWeather();
+}
+
+// ---------------------------------------------------------------------------
+// Traffic: our own map with the roads coloured by speed, at three scales
+// ---------------------------------------------------------------------------
+
+const TRAFFIC_EVERY = 120000;
+let trafficTimer = null;
+let trafficView = ["region", "city", "closer"].includes(recall("traffic-view")) ? recall("traffic-view") : "city";
+
+async function loadTraffic() {
+  clearTimeout(trafficTimer);
+  if (currentView !== "traffic") return;
+  const message = $("traffic-message");
+  const map = $("traffic-map");
+  const about = (state && state.traffic) || {};
+  $("traffic-note").textContent = about.problem
+    || (about.key === false ? "Roads only: the traffic colours need a TomTom key (FRAMEDRIVE_TOMTOM_KEY)."
+      : "Green is moving freely; yellow, orange and red are slower.");
+  try {
+    const reply = await fetch(`/traffic.jpg?view=${trafficView}&t=${Date.now()}`);
+    if (!reply.ok) {
+      const problem = await reply.json().catch(() => ({}));
+      throw new Error(problem.error || "The traffic map could not be drawn.");
+    }
+    const picture = URL.createObjectURL(await reply.blob());
+    const old = map.src;
+    map.src = picture;
+    if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    map.hidden = false;
+    message.hidden = true;
+    map.style.maxHeight = `${Math.max(200, window.innerHeight - map.getBoundingClientRect().top - 16)}px`;
+  } catch (error) {
+    if (map.hidden) {
+      message.textContent = error.message === "Failed to fetch" ? "Can't reach the Pi." : error.message;
+      message.hidden = false;
+    }
+  }
+  // Streets are fetched in the background the first time: look again soon until they are in.
+  const waiting = about.waiting && about.waiting.length;
+  if (currentView === "traffic") trafficTimer = setTimeout(loadTraffic, waiting ? 8000 : TRAFFIC_EVERY);
+}
+
+function showTraffic(on) {
+  clearTimeout(trafficTimer);
+  if (!on) return;
+  for (const button of $("traffic-zoom").querySelectorAll("button")) {
+    button.setAttribute("aria-checked", String(button.dataset.view === trafficView));
+  }
+  if ($("traffic-map").hidden) {
+    $("traffic-message").textContent = "Drawing the map…";
+    $("traffic-message").hidden = false;
+  }
+  loadTraffic();
+}
+for (const button of $("traffic-zoom").querySelectorAll("button")) {
+  button.addEventListener("click", () => {
+    trafficView = button.dataset.view;
+    remember("traffic-view", trafficView);
+    showTraffic(true);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Places: open or closed by the hours you entered; OK opens a search for the
+// place, which is where its live "how busy" is shown
+// ---------------------------------------------------------------------------
+
+const PLACES_EVERY = 60000;
+let placesTimer = null;
+let placesEdited = false;
+
+function paintPlaces(list) {
+  $("places-note").textContent = list.length
+    ? (tv ? "Press OK on a place to look it up, which shows how busy it is right now. Return comes back here."
+          : "Choose a place to look it up, which shows how busy it is right now.")
+    : (tv ? "No places yet. Add them from a phone or computer." : "No places yet. Add them below.");
+  const focusedAt = [...$("places-grid").children].indexOf(document.activeElement);
+  $("places-grid").replaceChildren(...list.map((place) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `place ${place.open === true ? "open" : place.open === false ? "shut" : "unknown"}`;
+    const name = document.createElement("b");
+    name.textContent = place.name;
+    const line = document.createElement("span");
+    line.className = "line";
+    line.textContent = place.line;
+    const today = document.createElement("small");
+    today.textContent = [place.today && `Today: ${place.today}`, place.checked && `hours checked ${place.checked}`]
+      .filter(Boolean).join(" · ");
+    const where = document.createElement("small");
+    where.textContent = place.where || "";
+    card.append(name, where, line, today);
+    card.addEventListener("click", () => {
+      // On the TV there is one window: go there, and the remote's Return comes back.
+      if (tv) location.href = place.link;
+      else window.open(place.link, "_blank", "noopener");
+    });
+    return card;
+  }));
+  if (focusedAt >= 0 && $("places-grid").children[focusedAt]) focusOn($("places-grid").children[focusedAt]);
+  if (!placesEdited) {
+    $("places-text").value = list.map((p) => [p.name, p.hours, p.find].filter((part, i) => part || i < 2).join(" | ")
+      .replace(/ \| $/, " |")).join("\n");
+  }
+}
+
+async function loadPlaces() {
+  clearTimeout(placesTimer);
+  if (currentView !== "places") return;
+  try {
+    const reply = await api("/api/places");
+    paintPlaces(reply.places);
+    if (reply.google.problem) $("places-status").textContent = reply.google.problem;
+  } catch (error) {
+    $("places-note").textContent = error.message;
+  }
+  if (currentView === "places") placesTimer = setTimeout(loadPlaces, PLACES_EVERY);
+}
+
+function showPlaces(on) {
+  clearTimeout(placesTimer);
+  if (on) loadPlaces();
+}
+$("places-text").addEventListener("input", () => { placesEdited = true; });
+$("places-save").addEventListener("click", async () => {
+  const today = new Date().toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
+  const list = $("places-text").value.split("\n").map((row) => row.split("|").map((part) => part.trim()))
+    .filter((parts) => parts[0])
+    .map(([name, hours = "", find = ""]) => ({ name, hours, find, checked: hours ? today : "" }));
+  try {
+    placesEdited = false;
+    paintPlaces((await postJson("/api/places", { places: list })).places);
+    $("places-status").textContent = "Saved.";
+  } catch (error) {
+    $("places-status").textContent = error.message;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Pi: what the Pi's own sensors say, now and over the last hours
+// ---------------------------------------------------------------------------
+
+const PI_EVERY = 10000;
+const SLOWS_AT = 80; // °C: where a Raspberry Pi begins to slow itself down
+let piTimer = null;
+let piHours = 1;
+let piReport = null;
+
+const SVG = "http://www.w3.org/2000/svg";
+function svg(name, attributes = {}, text = "") {
+  const node = document.createElementNS(SVG, name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text) node.textContent = text;
+  return node;
+}
+
+function timeLabel(seconds, hours) {
+  const when = new Date(seconds * 1000);
+  const clock = when.toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  return hours > 24 ? `${when.toLocaleDateString("en", { weekday: "short" })} ${clock}` : clock;
+}
+
+// One line over time. `chart` = { times, values, from, to, low, high, unit, every, limit, limitLabel }
+function drawChart(box, chart) {
+  const width = Math.max(320, box.clientWidth);
+  const height = Math.max(180, Math.round(Math.min(width * 0.26, window.innerHeight * 0.26)));
+  const pad = { left: 56, right: 76, top: 14, bottom: 30 };
+  const x = (t) => pad.left + ((t - chart.from) / (chart.to - chart.from)) * (width - pad.left - pad.right);
+  const y = (v) => pad.top + (1 - (v - chart.low) / (chart.high - chart.low)) * (height - pad.top - pad.bottom);
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height, role: "img" });
+
+  // Quiet scaffolding: a few level lines with their values, and the times along the bottom.
+  const steps = 4;
+  for (let i = 0; i <= steps; i += 1) {
+    const value = chart.low + ((chart.high - chart.low) * i) / steps;
+    root.append(svg("line", { class: "grid", x1: pad.left, x2: width - pad.right, y1: y(value), y2: y(value) }));
+    root.append(svg("text", { class: "tick", x: pad.left - 10, y: y(value) + 5, "text-anchor": "end" },
+      `${Math.round(value)}${chart.unit}`));
+  }
+  const marks = 5;
+  for (let i = 0; i <= marks; i += 1) {
+    const t = chart.from + ((chart.to - chart.from) * i) / marks;
+    root.append(svg("text", { class: "tick", x: x(t), y: height - 8,
+      "text-anchor": i === 0 ? "start" : i === marks ? "end" : "middle" }, timeLabel(t, piHours)));
+  }
+  if (chart.limit !== undefined) {
+    root.append(svg("line", { class: "limit", x1: pad.left, x2: width - pad.right, y1: y(chart.limit), y2: y(chart.limit) }));
+    root.append(svg("text", { class: "tick", x: pad.left + 8, y: y(chart.limit) - 7 }, chart.limitLabel));
+  }
+
+  // The line, broken where there are no readings (the Pi was off).
+  let path = "";
+  let last = null;
+  let pen = false;
+  chart.times.forEach((t, i) => {
+    const value = chart.values[i];
+    if (value === null || value === undefined) { pen = false; return; }
+    if (last !== null && t - last > chart.every * 3) pen = false;
+    path += `${pen ? "L" : "M"}${x(t).toFixed(1)} ${y(Math.min(Math.max(value, chart.low), chart.high)).toFixed(1)}`;
+    pen = true;
+    last = t;
+  });
+  if (path) root.append(svg("path", { class: "line", d: path }));
+  let end = -1;
+  for (let i = chart.values.length - 1; i >= 0 && end < 0; i -= 1) {
+    if (chart.values[i] !== null && chart.values[i] !== undefined) end = i;
+  }
+  if (end >= 0) {
+    const ex = x(chart.times[end]);
+    const ey = y(Math.min(Math.max(chart.values[end], chart.low), chart.high));
+    root.append(svg("circle", { class: "dot", cx: ex, cy: ey, r: 5 }));
+    root.append(svg("text", { class: "value", x: ex + 12, y: ey + 6 }, `${Math.round(chart.values[end])}${chart.unit}`));
+  }
+
+  // With a pointer: a hairline that follows it, and the reading there.
+  const hair = svg("line", { class: "hair", y1: pad.top, y2: height - pad.bottom, visibility: "hidden" });
+  const spot = svg("circle", { class: "dot", r: 5, visibility: "hidden" });
+  root.append(hair, spot);
+  const tip = document.createElement("div");
+  tip.className = "chart-tip";
+  tip.hidden = true;
+  const readable = chart.times.map((t, i) => [t, chart.values[i]]).filter(([, v]) => v !== null && v !== undefined);
+  root.addEventListener("pointermove", (event) => {
+    if (!readable.length) return;
+    const bounds = root.getBoundingClientRect();
+    const at = chart.from + ((event.clientX - bounds.left - pad.left) / (width - pad.left - pad.right)) * (chart.to - chart.from);
+    const [t, value] = readable.reduce((best, point) => (Math.abs(point[0] - at) < Math.abs(best[0] - at) ? point : best));
+    hair.setAttribute("x1", x(t));
+    hair.setAttribute("x2", x(t));
+    hair.setAttribute("visibility", "visible");
+    spot.setAttribute("cx", x(t));
+    spot.setAttribute("cy", y(Math.min(Math.max(value, chart.low), chart.high)));
+    spot.setAttribute("visibility", "visible");
+    const strong = document.createElement("b");
+    strong.textContent = `${value.toFixed(1)}${chart.unit}`;
+    tip.replaceChildren(strong, ` ${timeLabel(t, piHours)}`);
+    tip.hidden = false;
+    tip.style.left = `${Math.min(x(t) + 12, width - 170)}px`;
+    tip.style.top = `${pad.top}px`;
+  });
+  root.addEventListener("pointerleave", () => {
+    hair.setAttribute("visibility", "hidden");
+    spot.setAttribute("visibility", "hidden");
+    tip.hidden = true;
+  });
+  box.replaceChildren(root, tip);
+}
+
+function tile(label, value, detail = "", tone = "") {
+  const node = document.createElement("div");
+  node.className = `tile-stat ${tone}`;
+  const name = document.createElement("span");
+  name.textContent = label;
+  const figure = document.createElement("b");
+  figure.textContent = value;
+  const more = document.createElement("small");
+  more.textContent = detail;
+  node.append(name, figure, more);
+  return node;
+}
+
+function duration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} days`;
+}
+
+function range(summary, unit) {
+  return summary ? `Lowest ${summary.low}${unit}, average ${summary.mean}${unit}, highest ${summary.high}${unit} in this time.` : "";
+}
+
+function paintPi() {
+  const r = piReport;
+  const now = r.now || {};
+  const has = (value) => value !== null && value !== undefined;
+  const flags = r.flags;
+  const tiles = [
+    has(now.temperature)
+      ? tile("Temperature", `${now.temperature.toFixed(0)}°C`, `slows itself down at ${SLOWS_AT}°C`)
+      : tile("Temperature", "—", "this computer reports none"),
+    tile("Processor", has(now.busy) ? `${now.busy.toFixed(0)}%` : "—",
+      `busy, across ${r.processors} cores${has(now.clock) ? ` · ${(now.clock / 1000).toFixed(1)} GHz` : ""}`),
+    tile("Memory", has(now.memory) ? `${now.memory.toFixed(0)}%` : "—",
+      r.memory_mb ? `${r.memory_mb.used} of ${r.memory_mb.total} MB in use` : ""),
+  ];
+  if (flags && flags.throttled) {
+    const heat = flags.throttled.now || flags.warm.now ? ["Slowed down now", "too warm", "bad"]
+      : flags.throttled.since_start || flags.warm.since_start ? ["Has slowed down", "for heat, since it started", "bad"]
+      : ["Never slowed", "for heat, since it started", "good"];
+    tiles.push(tile("Heat", ...heat));
+  }
+  if (flags && flags.low_voltage) {
+    const low = flags.low_voltage;
+    const power = low.now ? ["Too low now", "the power supply is sagging", "bad"]
+      : low.since_start ? ["Has sagged", "since it started", "bad"]
+      : low.since_start === false ? ["Steady", "since it started", "good"]
+      : ["Steady", "right now", "good"];
+    tiles.push(tile("Power supply", ...power));
+  }
+  if (has(r.uptime)) tiles.push(tile("Running for", duration(r.uptime), ""));
+  $("pi-tiles").replaceChildren(...tiles);
+
+  const frame = { times: r.time, from: r.from, to: r.to, every: r.every };
+  const temps = r.temperature.filter(has);
+  if (temps.length) {
+    drawChart($("pi-temp"), { ...frame, values: r.temperature, unit: "°",
+      low: Math.min(30, Math.floor(Math.min(...temps) / 10) * 10), high: 90,
+      limit: SLOWS_AT, limitLabel: `slows itself down at ${SLOWS_AT}°C` });
+    $("pi-temp-note").textContent = range(r.summary.temperature, "°C");
+  } else {
+    $("pi-temp").replaceChildren();
+    $("pi-temp-note").textContent = "No temperature readings in this time.";
+  }
+  if (r.busy.some(has)) {
+    drawChart($("pi-busy"), { ...frame, values: r.busy, unit: "%", low: 0, high: 100 });
+    $("pi-busy-note").textContent = range(r.summary.busy, "%");
+  } else {
+    $("pi-busy").replaceChildren();
+    $("pi-busy-note").textContent = "No readings in this time yet.";
+  }
+}
+
+async function loadPi() {
+  clearTimeout(piTimer);
+  if (currentView !== "pi") return;
+  try {
+    piReport = await api(`/api/health?hours=${piHours}`);
+    paintPi();
+    $("pi-message").textContent = "A reading is taken every 10 seconds. Gaps in a line are times the Pi was off.";
+  } catch (error) {
+    $("pi-message").textContent = error.message;
+  }
+  if (currentView === "pi") piTimer = setTimeout(loadPi, PI_EVERY);
+}
+
+function showPi(on) {
+  clearTimeout(piTimer);
+  if (on) loadPi();
+}
+for (const button of $("pi-range").children) {
+  button.addEventListener("click", () => {
+    piHours = Number(button.dataset.hours);
+    for (const other of $("pi-range").children) other.setAttribute("aria-checked", String(other === button));
+    loadPi();
+  });
+}
+window.addEventListener("resize", () => { if (currentView === "pi" && piReport) paintPi(); });
 
 // ---------------------------------------------------------------------------
 // Framing editor
@@ -720,6 +1338,8 @@ async function openLibraryPhoto(name) {
   $("viewer-link").hidden = false;
   $("viewer-link").textContent = "Open what the TV gets";
   $("viewer-delete").hidden = false;
+  const mine = state.photos.find((p) => p.name === name);
+  $("viewer-show").hidden = !(mine && mine.on_tv === "yes");
   $("viewer").showModal();
   showPicture(info.image, null, info.width / info.height, info.frame || { mode: "fill" });
   paintViewer();
@@ -749,7 +1369,7 @@ function paintViewer() {
     if (failed) status.className = "note problem";
     status.textContent =
       progress === "adding" ? "Downloading and converting on the Pi…"
-      : progress === "added" ? "In My photos. Press Push to TV when you are ready."
+      : progress === "added" ? "In My photos. It is sent to the TV by itself."
       : failed ? progress : "";
   }
   // A button that has just been disabled cannot keep the highlight.
@@ -787,6 +1407,18 @@ $("viewer-add").addEventListener("click", () => {
 $("viewer-delete").addEventListener("click", async () => {
   const name = viewer.name;
   if ((await deletePhotos([name])) && viewer.name === name) $("viewer").close();
+});
+$("viewer-show").addEventListener("click", async () => {
+  const status = $("viewer-status");
+  status.className = "note";
+  status.textContent = "Asking the TV…";
+  try {
+    await postJson("/api/tv/show", { name: viewer.name });
+    status.textContent = state.tv.art_mode ? "Art Mode is showing it now." : "Chosen. Art Mode will show it.";
+  } catch (error) {
+    status.className = "note problem";
+    status.textContent = error.message;
+  }
 });
 $("viewer-close").addEventListener("click", () => $("viewer").close());
 $("viewer").addEventListener("click", (event) => {
@@ -1194,7 +1826,8 @@ focusFallback.ifLost = () => {
   if (!active || active === document.body || !active.getClientRects().length) focusFallback();
 };
 
-const openDialog = () => ($("ask").open ? $("ask") : $("viewer").open ? $("viewer") : null);
+const openDialog = () =>
+  ($("ask").open ? $("ask") : $("tvpic").open ? $("tvpic") : $("viewer").open ? $("viewer") : null);
 
 function controls(root) {
   return [...root.querySelectorAll('button, a[href], input, [tabindex="0"]')].filter(
@@ -1259,6 +1892,8 @@ function moveFocus(direction) {
 function goBack() {
   if ($("ask").open) {
     $("ask").close("no");
+  } else if ($("tvpic").open) {
+    $("tvpic").close();
   } else if ($("viewer").open) {
     if (moving) setMoving(false);
     else $("viewer").close();

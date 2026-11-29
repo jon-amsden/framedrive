@@ -14,11 +14,16 @@
     <nav class="tabs" role="tablist">
       <button id="tab-library" role="tab" aria-controls="view-library" aria-selected="true">My photos</button>
       <button id="tab-explore" role="tab" aria-controls="view-explore" aria-selected="false">Explore</button>
+      <button id="tab-ontv" role="tab" aria-controls="view-ontv" aria-selected="false">On the TV</button>
+      <button id="tab-buses" role="tab" aria-controls="view-buses" aria-selected="false">Buses</button>
+      <button id="tab-weather" role="tab" aria-controls="view-weather" aria-selected="false">Weather</button>
+      <button id="tab-traffic" role="tab" aria-controls="view-traffic" aria-selected="false">Traffic</button>
+      <button id="tab-places" role="tab" aria-controls="view-places" aria-selected="false">Places</button>
+      <button id="tab-pi" role="tab" aria-controls="view-pi" aria-selected="false">Pi</button>
       <button id="tab-settings" role="tab" aria-controls="view-settings" aria-selected="false">Settings</button>
     </nav>
     <div class="status">
       <span id="tv" class="pill">…</span>
-      <button id="push" class="primary" hidden>Push to TV</button>
     </div>
   </header>
 
@@ -81,6 +86,88 @@
     <div class="more"><button id="more" hidden>More results</button></div>
   </main>
 
+  <main id="view-ontv" role="tabpanel" aria-labelledby="tab-ontv" hidden>
+    <p id="ontv-note" class="note grid-hint" hidden></p>
+    <p id="ontv-message" class="empty" hidden></p>
+    <div id="ontv-grid" class="grid"></div>
+  </main>
+
+  <main id="view-buses" class="screen" role="tabpanel" aria-labelledby="tab-buses" hidden>
+    <p id="bus-message" class="empty" hidden></p>
+    <img id="bus-map" class="bus-map" alt="A map of the buses on your routes, with the next arrivals at your stops" hidden>
+  </main>
+
+  <main id="view-weather" class="screen" role="tabpanel" aria-labelledby="tab-weather" hidden>
+    <p id="weather-message" class="empty" hidden></p>
+    <div id="weather" class="weather" hidden>
+      <div id="alerts" class="alerts" hidden></div>
+      <div class="weather-top">
+        <div class="weather-left">
+          <section id="weather-now" class="now"></section>
+          <ul id="weather-hours" class="hours"></ul>
+        </div>
+        <section id="radar" class="radar" aria-label="Weather radar, the last hour" hidden>
+          <img id="radar-base" alt="">
+          <img id="radar-frame" alt="">
+          <span id="radar-place" class="radar-place"><i></i><b></b></span>
+          <span id="radar-clock" class="radar-clock"></span>
+          <img id="radar-legend" class="radar-legend" alt="Scale: how hard it is raining or snowing">
+          <span id="radar-message" class="radar-message" hidden></span>
+        </section>
+      </div>
+      <ul id="weather-days" class="days"></ul>
+      <p id="weather-credit" class="note credit"></p>
+    </div>
+  </main>
+
+  <main id="view-traffic" class="screen" role="tabpanel" aria-labelledby="tab-traffic" hidden>
+    <div id="traffic-zoom" class="chips" role="radiogroup" aria-label="How much of the map to show">
+      <button type="button" role="radio" data-view="region" aria-checked="false">Region</button>
+      <button type="button" role="radio" data-view="city" aria-checked="true">City</button>
+      <button type="button" role="radio" data-view="closer" aria-checked="false">Closer</button>
+      <span id="traffic-note" class="note"></span>
+    </div>
+    <p id="traffic-message" class="empty" hidden></p>
+    <img id="traffic-map" class="bus-map" alt="A map of the roads coloured by how fast traffic is moving" hidden>
+  </main>
+
+  <main id="view-places" class="screen" role="tabpanel" aria-labelledby="tab-places" hidden>
+    <p id="places-note" class="note grid-hint"></p>
+    <div id="places-grid" class="places"></div>
+    <section class="card pointer-only" id="places-editor">
+      <h2>Your places</h2>
+      <p class="note">One place on each line: its name, then <b>|</b>, then its hours in plain words, for example
+        <i>Corner Bakery | Mon-Fri 7am-5pm; Sat 8am-2pm; Sun closed</i>. A third part, after another <b>|</b>,
+        replaces the words used to search for it.</p>
+      <textarea id="places-text" rows="6" spellcheck="false" aria-label="Your places, one on each line"></textarea>
+      <div class="row">
+        <button id="places-save" class="primary" type="button">Save</button>
+        <span id="places-status" class="note" role="status"></span>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-pi" class="screen" role="tabpanel" aria-labelledby="tab-pi" hidden>
+    <div id="pi-range" class="chips" role="radiogroup" aria-label="How far back the graphs go">
+      <button type="button" role="radio" data-hours="1" aria-checked="true">1 hour</button>
+      <button type="button" role="radio" data-hours="6" aria-checked="false">6 hours</button>
+      <button type="button" role="radio" data-hours="24" aria-checked="false">24 hours</button>
+      <button type="button" role="radio" data-hours="168" aria-checked="false">7 days</button>
+    </div>
+    <div id="pi-tiles" class="tiles"></div>
+    <section class="card chart-card">
+      <h2>Temperature</h2>
+      <p id="pi-temp-note" class="note"></p>
+      <div id="pi-temp" class="chart"></div>
+    </section>
+    <section class="card chart-card">
+      <h2>How busy the processor is</h2>
+      <p id="pi-busy-note" class="note"></p>
+      <div id="pi-busy" class="chart"></div>
+    </section>
+    <p id="pi-message" class="note"></p>
+  </main>
+
   <main id="view-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <section class="card">
       <h2>New pictures</h2>
@@ -96,29 +183,11 @@
     </section>
 
     <section class="card">
-      <h2>Getting the photos into Art Mode</h2>
-      <div id="import-manual">
-        <ol>
-          <li>Press <b>Push to TV</b>. The TV sees the USB drive unplug and plug back in, and shows what is on it.</li>
-          <li>Open the folder <b>New photos</b>. It holds only the photos added by this push.</li>
-          <li>Set <b>Filter By</b> to <b>Photos</b>, choose <b>Options</b>, then <b>Send to Art Mode</b>.</li>
-          <li>Choose <b>Select All</b>, then <b>Send</b>.</li>
-        </ol>
-        <p class="note">The TV cannot tell which photos it has already saved, so save only from <b>New photos</b>.
-          Photos from earlier pushes are in the <b>Pushed …</b> folders, in case you need one again.
-          The TV keeps its own copies: photos you delete here must also be removed on the TV with the remote.</p>
-      </div>
-      <div id="import-auto" hidden>
-        <ol>
-          <li>Press <b>Push to TV</b>. The TV switches to its USB drive screen.</li>
-          <li>Leave the remote alone for about a minute. The Pi presses the TV's buttons to save the new photos
-            into Art Mode, then puts the TV back where it was.</li>
-        </ol>
-        <p class="note">The Pi cannot see the TV's screen. If photos do not arrive in <b>My Photos</b> on the TV,
-          save them by hand: on the TV's USB screen, open the folder <b>New photos</b>, set <b>Filter By</b> to <b>Photos</b>,
-          choose <b>Options</b>, <b>Send to Art Mode</b>, <b>Select All</b>, then <b>Send</b>.
-          The TV keeps its own copies: photos you delete here must also be removed on the TV with the remote.</p>
-      </div>
+      <h2>Pictures on the TV</h2>
+      <p class="note">Pictures you add here are sent to the TV over your network, a few seconds each, and
+        appear in <b>My Photos</b> in Art Mode with no mat. Pictures you delete here are removed from the TV.
+        If the TV is off, the changes wait until it is on. <b>On the TV</b> lists everything the TV holds,
+        including pictures that came from elsewhere, and can remove any of them.</p>
     </section>
 
     <section class="card" id="address-card" hidden>
@@ -161,6 +230,7 @@
       <p id="viewer-meta" class="note"></p>
       <div class="viewer-actions">
         <button id="viewer-add" class="primary" autofocus>Add to my photos</button>
+        <button id="viewer-show" hidden>Show on the TV</button>
         <button id="viewer-delete" class="danger" hidden>Delete</button>
         <a id="viewer-link" class="button pointer-only" target="_blank" rel="noopener">View source</a>
         <button id="viewer-close">Close</button>
@@ -175,6 +245,17 @@
       <button id="ask-yes" class="primary"></button>
       <button id="ask-no" autofocus>Cancel</button>
     </div>
+  </dialog>
+
+  <dialog id="tvpic" class="ask tvpic" aria-labelledby="tvpic-title">
+    <img id="tvpic-img" alt="">
+    <p id="tvpic-title"></p>
+    <div class="row">
+      <button id="tvpic-show" class="primary" autofocus>Show on the TV</button>
+      <button id="tvpic-delete" class="danger">Remove from the TV</button>
+      <button id="tvpic-close">Close</button>
+    </div>
+    <p id="tvpic-status" class="note" role="status"></p>
   </dialog>
 
   <div id="drop" class="drop" hidden>Drop photos to add them</div>
