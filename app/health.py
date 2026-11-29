@@ -116,12 +116,18 @@ class Health:
         cutoff = time.time() - KEEP_DAYS * 86400
         rows = []
         try:
-            for line in LOG.read_text().splitlines():
-                parts = line.split(",")
+            text = LOG.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        # A power cut mid-write can leave zero bytes or half a line: skip only that line.
+        for line in text.replace("\0", "").splitlines():
+            parts = line.split(",")
+            try:
                 if len(parts) in (5, 6) and float(parts[0]) >= cutoff:  # lines from before Wi-Fi was read have 5
                     rows.append(tuple(float(p) if p else None for p in parts + [""] * (6 - len(parts))))
-        except (OSError, ValueError):
-            pass
+            except ValueError:
+                continue
+        rows.sort()
         self.minutes = rows
         try:  # drop what is older than a week
             tmp = LOG.with_suffix(".tmp")

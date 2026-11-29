@@ -773,10 +773,12 @@ function paintIndoor(t) {
   if (t.today.heating_min || t.mode === "heat" || t.mode === "auto") used.push(`Heat on ${minutesLabel(t.today.heating_min)}`);
   if (t.today.cooling_min || t.mode === "cool") used.push(`Cooling on ${minutesLabel(t.today.cooling_min)}`);
   if (used.length) {
-    const since = t.today.since
-      ? ` since ${new Date(t.today.since * 1000).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase()}`
-      : "";
-    lines.push(`<span>${used.join(", ")} today${since}</span>`);
+    lines.push(`<span>${used.join(", ")} today</span>`);
+    // Only what the Pi saw: it may have been off or offline for part of the day.
+    const sinceMidnight = (Date.now() - new Date().setHours(0, 0, 0, 0)) / 60000;
+    if (t.today.watched_min != null && t.today.watched_min < sinceMidnight - 15) {
+      lines.push(`<span>(counted over ${minutesLabel(t.today.watched_min)} the Pi was watching)</span>`);
+    }
   }
   $("indoor").innerHTML = lines.join("");
   // ecobee's own note; its all-clear ("no pending alerts or reminders") is left out.
@@ -1776,6 +1778,7 @@ function runSearch() {
     return;
   }
   Object.assign(explore, { mode: "search", query });
+  rememberSearch(query);
   loadResults();
 }
 
@@ -1986,29 +1989,108 @@ function buildKeys() {
     button.className = className;
     return button;
   };
-  const type = (text) => () => {
-    $("q").value += text;
-  };
+  const type = (text) => () => typed($("q").value + text);
   const keys = [];
   for (const row of KEY_ROWS) for (const letter of row) keys.push(key(letter, type(letter)));
   keys.push(
-    key("⌫", () => { $("q").value = $("q").value.slice(0, -1); }, "wide"),
+    key("⌫", () => typed($("q").value.slice(0, -1)), "wide"),
     key("Space", type(" "), "wider"),
-    key("Clear", () => { $("q").value = ""; }, "wide"),
+    key("Clear", () => typed(""), "wide"),
     key("Search", () => { explore.focusResults = true; runSearch(); }, "wider primary")
   );
   $("keys").replaceChildren(...keys);
+  // A fixed number of places for suggestions, so the keyboard never changes
+  // size and the highlight is never left on a word that has gone.
+  const slots = [document.createElement("p")];
+  slots[0].className = "heading";
+  for (let i = 0; i < WORD_SLOTS; i++) {
+    const button = chip("", () => {
+      $("q").value = button.textContent;
+      explore.focusResults = true;
+      runSearch();
+    });
+    slots.push(button);
+  }
+  $("key-words").replaceChildren(...slots);
 }
 function showKeys() {
   if (!$("keys").children.length) buildKeys();
-  $("keys").hidden = false;
+  $("keyboard").hidden = false;
+  showWords();
   focusOn($("keys").children[10]); // "q"
 }
 function hideKeys() {
-  if ($("keys").hidden) return;
-  const inside = $("keys").contains(document.activeElement);
-  $("keys").hidden = true;
+  if ($("keyboard").hidden) return;
+  const inside = $("keyboard").contains(document.activeElement);
+  $("keyboard").hidden = true;
   if (inside) focusOn($("q"));
+}
+
+// Suggestions beside the keys: earlier searches and the starter ideas that
+// match what has been typed, then Wikipedia titles that begin with it.
+const WORD_SLOTS = 6;
+const words = { timer: 0, request: 0 };
+
+$("q").addEventListener("input", () => { if (!$("keyboard").hidden) showWords(); });
+
+function typed(value) {
+  $("q").value = value;
+  showWords();
+}
+
+function pastSearches() {
+  try {
+    const list = JSON.parse(recall("past-searches") || "[]");
+    return Array.isArray(list) ? list.filter((text) => typeof text === "string") : [];
+  } catch (error) {
+    return [];
+  }
+}
+function rememberSearch(query) {
+  const list = [query, ...pastSearches().filter((text) => text.toLowerCase() !== query.toLowerCase())];
+  remember("past-searches", JSON.stringify(list.slice(0, 20)));
+}
+
+function paintWords(heading, list) {
+  const [title, ...slots] = $("key-words").children;
+  title.textContent = list.length ? heading : "";
+  slots.forEach((button, i) => {
+    button.textContent = list[i] || "";
+    button.disabled = !list[i];
+  });
+  // A suggestion that has just gone blank cannot keep the highlight.
+  if ($("key-words").contains(document.activeElement) && document.activeElement.disabled) {
+    focusOn(slots.filter((button) => !button.disabled).pop() || $("keys").children[9]);
+  }
+}
+
+function showWords() {
+  if (!$("key-words").children.length) return;
+  clearTimeout(words.timer);
+  const request = ++words.request;
+  const text = $("q").value.trim().toLowerCase();
+  if (!text) {
+    const past = pastSearches();
+    paintWords(past.length ? "Recent searches" : "Try one of these", past.length ? past : SUGGESTIONS);
+    return;
+  }
+  const starts = (phrase) => phrase.toLowerCase().startsWith(text)
+    || phrase.toLowerCase().split(/\s+/).some((word) => word.startsWith(text));
+  const near = [...new Set([...pastSearches(), ...SUGGESTIONS].filter(starts))];
+  paintWords("Suggestions", near);
+  if (text.length < 2 || near.length >= WORD_SLOTS) return;
+  // Wait for a pause in typing before asking.
+  words.timer = setTimeout(async () => {
+    let found = [];
+    try {
+      found = (await api(`/api/explore/suggest?q=${encodeURIComponent(text)}`)).words;
+    } catch (error) {
+      return; // suggestions are a nicety: keep what is there
+    }
+    if (request !== words.request) return; // typing has moved on
+    const have = new Set(near.map((phrase) => phrase.toLowerCase()));
+    paintWords("Suggestions", [...near, ...found.filter((phrase) => !have.has(phrase.toLowerCase()))]);
+  }, 300);
 }
 
 // ---------------------------------------------------------------------------
@@ -2099,8 +2181,8 @@ function moveFocus(direction) {
     return;
   }
   // While the on-screen keyboard is open, stay within it and the search row.
-  const pen = [$("keys"), $("search-form")];
-  const penned = !$("keys").hidden && pen.some((area) => area.contains(from));
+  const pen = [$("keyboard"), $("search-form")];
+  const penned = !$("keyboard").hidden && pen.some((area) => area.contains(from));
   let best = null;
   let bestScore = Infinity;
   for (const element of controls(root)) {
@@ -2147,7 +2229,7 @@ function goBack() {
     if (picker.on) setPicking(false);
     else if (moving) setMoving(false);
     else $("viewer").close();
-  } else if (!$("keys").hidden) {
+  } else if (!$("keyboard").hidden) {
     hideKeys();
     focusOn($("q"));
   } else if (!tv) {
@@ -2199,7 +2281,7 @@ document.addEventListener("keydown", (event) => {
     } else if (active && active.matches('input[type="checkbox"]')) {
       active.click();
       event.preventDefault();
-    } else if (tv && typing && $("keys").hidden) {
+    } else if (tv && typing && $("keyboard").hidden) {
       showKeys();
       event.preventDefault();
     }

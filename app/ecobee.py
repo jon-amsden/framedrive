@@ -324,7 +324,7 @@ class Thermostat:
         self.lock = threading.Lock()
         self.reading = None  # the latest reading, as the page gets it
         self.error = "Waiting for the thermostat's first reading."
-        self.minutes = []  # (when, heating seconds, cooling seconds) one a minute, a week back
+        self.minutes = []  # (when, heating s, cooling s, s the thermostat was being read) one a minute, a week back
         self.started = False
 
     def start(self):
@@ -336,18 +336,31 @@ class Thermostat:
 
     def _load(self):
         cutoff = time.time() - KEEP_DAYS * 86400
-        rows = []
+        rows, kept = [], []
         try:
-            for line in LOG.read_text().splitlines():
-                parts = line.split(",")
-                if len(parts) == 6 and float(parts[0]) >= cutoff:
-                    rows.append((float(parts[0]), float(parts[4]), float(parts[5])))
-            kept = [l for l in LOG.read_text().splitlines(True) if l and float(l.split(",")[0]) >= cutoff]
+            text = LOG.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        # A power cut while a line was being written can leave a run of zero bytes or half
+        # a line: skip just that line, so the rest of the day still counts.
+        for line in text.replace("\0", "").splitlines():
+            parts = line.split(",")
+            try:
+                when, heat, cool = float(parts[0]), float(parts[4]), float(parts[5])
+                # Lines from before the seventh column: a minute with a temperature was watched.
+                watched = float(parts[6]) if len(parts) == 7 else (60.0 if parts[1] else 0.0)
+            except (ValueError, IndexError):
+                continue
+            if len(parts) in (6, 7) and when >= cutoff:
+                rows.append((when, heat, cool, watched))
+                kept.append(line + "\n")
+        try:
             tmp = LOG.with_suffix(".tmp")
             tmp.write_text("".join(kept))
             os.replace(tmp, LOG)
-        except (OSError, ValueError, IndexError):
+        except OSError:
             pass
+        rows.sort()  # a Pi that started before its clock was set can write lines out of order
         self.minutes = rows
 
     # Which characteristic is which: worked out from the thermostat's own list.
@@ -413,7 +426,7 @@ class Thermostat:
     def _watch(self):
         session = wanted = None
         address = port = None
-        pending, minute_edge, last = [0.0, 0.0], None, None
+        pending, minute_edge, last = [0.0, 0.0, 0.0], None, None
         while True:
             try:
                 if session is None:
@@ -446,6 +459,7 @@ class Thermostat:
             # Count the time spent heating or cooling, from the thermostat's own state.
             now = time.time()
             if reading and last and now - last[0] <= 3 * POLL:
+                pending[2] += now - last[0]
                 if last[1] == "heating":
                     pending[0] += now - last[0]
                 elif last[1] == "cooling":
@@ -454,11 +468,11 @@ class Thermostat:
             if minute_edge is None:
                 minute_edge = now + 60
             if now >= minute_edge:
-                row = (now, pending[0], pending[1])
+                row = (now, pending[0], pending[1], pending[2])
                 r = self.reading or {}
                 line = ",".join([f"{now:.0f}", *("" if r.get(k) is None else f"{r[k]:.1f}"
                                                   for k in ("temp", "target", "humidity")),
-                                 f"{pending[0]:.0f}", f"{pending[1]:.0f}"]) + "\n"
+                                 f"{pending[0]:.0f}", f"{pending[1]:.0f}", f"{pending[2]:.0f}"]) + "\n"
                 with self.lock:
                     self.minutes.append(row)
                     cutoff = now - KEEP_DAYS * 86400
@@ -469,7 +483,7 @@ class Thermostat:
                         f.write(line)
                 except OSError:
                     pass
-                pending, minute_edge = [0.0, 0.0], now + 60
+                pending, minute_edge = [0.0, 0.0, 0.0], now + 60
             time.sleep(POLL)
 
     def report(self):
@@ -484,6 +498,8 @@ class Thermostat:
         return {**reading,
                 "today": {"heating_min": round(sum(m[1] for m in today) / 60),
                           "cooling_min": round(sum(m[2] for m in today) / 60),
+                          # How much of the day that count covers: the Pi may have been off or offline.
+                          "watched_min": round(sum(m[3] for m in today) / 60),
                           "since": None if since <= midnight + 15 * 60 else since},
                 "error": error}
 
