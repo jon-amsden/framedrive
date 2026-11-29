@@ -83,7 +83,8 @@ fi
 install -d -m 755 /opt/framedrive /opt/framedrive/static
 install -m 644 "$SRC"/app/*.py /opt/framedrive/
 install -m 644 "$SRC"/app/static/* /opt/framedrive/static/
-install -m 755 "$SRC/system/framedrive-power" "$SRC/system/framedrive-remote" /usr/local/sbin/
+install -m 755 "$SRC/system/framedrive-power" "$SRC/system/framedrive-remote" \
+  "$SRC/system/framedrive-netwatch" /usr/local/sbin/
 install -m 755 "$SRC/system/framedrive-kiosk" /usr/local/bin/framedrive-kiosk
 install -m 644 "$SRC"/system/*.service "$SRC"/system/*.path /etc/systemd/system/
 
@@ -246,10 +247,32 @@ if [[ "$SCREEN" == on ]]; then
   echo uinput >/etc/modules-load.d/framedrive-remote.conf
 fi
 
+# --- Staying online ---------------------------------------------------------
+# A Pi 4 that drops off Wi-Fi often stays off. Wi-Fi power saving is the usual
+# cause, so turn it off; framedrive-netwatch then repairs any drop that still
+# happens (reconnect, reload the driver, and as a last resort restart the Pi).
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+  printf '# FrameDrive: Wi-Fi power saving makes the Pi drop off the network\n[connection]\nwifi.powersave = 2\n' \
+    >/etc/NetworkManager/conf.d/framedrive-wifi.conf
+  nmcli general reload conf 2>/dev/null || true   # applies from the next connection
+fi
+# Keep the system log across restarts (capped), so a drop can be explained later.
+mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+# (Raspberry Pi OS ships 40-rpi-volatile-storage.conf; a later name overrides it.)
+rm -f /etc/systemd/journald.conf.d/framedrive.conf
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=50M\n' >/etc/systemd/journald.conf.d/90-framedrive.conf
+# If the whole Pi freezes, the chip's own watchdog restarts it.
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=15s\n' >/etc/systemd/system.conf.d/framedrive-watchdog.conf
+
 # --- Start -------------------------------------------------------------------
 say "Starting services"
 systemctl daemon-reload
-systemctl enable --now framedrive-power.path framedrive-web.service >/dev/null
+systemctl daemon-reexec   # picks up the hardware watchdog setting
+systemctl restart systemd-journald
+journalctl --flush 2>/dev/null || true
+systemctl enable --now framedrive-power.path framedrive-web.service framedrive-netwatch.service >/dev/null
+systemctl restart framedrive-netwatch.service
 systemctl restart framedrive-web.service
 
 # The TV screen. A running browser is left alone unless its own files changed:

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""FrameDrive root helper: bring the Pi back onto the network when it drops off.
+
+Once a minute, check that the router answers. While it does not, step up:
+reconnect Wi-Fi, then reload the Wi-Fi driver, then restart the Pi. A restart
+happens at most once every few hours, so a router that is simply off (or a
+network that is gone for good) never turns into a Pi that restarts forever.
+
+Every change of state goes to the journal with the Wi-Fi signal level, so the
+reason for a drop can be read afterwards with `journalctl -u framedrive-netwatch`.
+"""
+
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CHECK_EVERY = 60  # seconds
+RECONNECT_AFTER = 2 * 60
+RELOAD_DRIVER_AFTER = 6 * 60
+REBOOT_AFTER = 15 * 60
+REBOOT_AT_MOST_EVERY = 6 * 3600
+LAST_REBOOT = Path("/var/lib/framedrive/netwatch-last-reboot")
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def run(*cmd, timeout=30):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"{' '.join(cmd)} failed: {exc}")
+        return None
+
+
+def wifi_device():
+    for dev in sorted(Path("/sys/class/net").glob("*")):
+        if (dev / "wireless").exists():
+            return dev.name
+    return None
+
+
+def gateway():
+    r = run("ip", "-4", "route", "show", "default")
+    m = re.search(r"default via (\S+)", r.stdout if r else "")
+    return m.group(1) if m else None
+
+
+def signal(dev):
+    try:
+        for line in Path("/proc/net/wireless").read_text().splitlines():
+            if line.strip().startswith(dev + ":"):
+                level = line.split()[3].rstrip(".")
+                return f"signal {level} dBm"
+    except (OSError, IndexError):
+        pass
+    return "no signal reading"
+
+
+def online():
+    gw = gateway()
+    if not gw:
+        return False, "no route to the router"
+    r = run("ping", "-c", "1", "-W", "3", gw, timeout=10)
+    if r and r.returncode == 0:
+        return True, f"router {gw} answers"
+    return False, f"router {gw} does not answer"
+
+
+def reconnect(dev):
+    restore_lost_wifi(dev)
+    log(f"Reconnecting {dev}")
+    r = run("nmcli", "device", "reconnect", dev, timeout=60)
+    if not r or r.returncode != 0:
+        run("nmcli", "radio", "wifi", "off")
+        time.sleep(3)
+        run("nmcli", "radio", "wifi", "on")
+
+
+def reload_driver(dev):
+    log("Reloading the Wi-Fi driver (brcmfmac)")
+    run("modprobe", "-r", "brcmfmac_wcc")
+    run("modprobe", "-r", "brcmfmac")
+    time.sleep(3)
+    run("modprobe", "brcmfmac")
+    time.sleep(10)
+    reconnect(dev)
+
+
+def may_reboot():
+    try:
+        return time.time() - float(LAST_REBOOT.read_text()) > REBOOT_AT_MOST_EVERY
+    except (OSError, ValueError):
+        return True
+
+
+def saved_wifi_connections():
+    r = run("nmcli", "-t", "-f", "TYPE", "connection", "show")
+    return [t for t in (r.stdout.split() if r else []) if t == "802-11-wireless"]
+
+
+def wifi_from_boot_partition():
+    """The Wi-Fi name and password the card was prepared with, if still there."""
+    for path in (Path("/boot/firmware/network-config"), Path("/boot/network-config")):
+        try:
+            import yaml
+
+            cfg = yaml.safe_load(path.read_text()) or {}
+        except (OSError, ImportError, Exception):
+            continue
+        for iface in ((cfg.get("network") or {}).get("wifis") or {}).values():
+            for ssid, ap in (iface.get("access-points") or {}).items():
+                return str(ssid), str((ap or {}).get("password") or "")
+    return None
+
+
+def restore_lost_wifi(dev):
+    """A power cut while NetworkManager rewrites its files can leave them empty
+    (seen 2026-11-29: both /etc/netplan/90-NM-*.yaml at 0 bytes), and the Pi then
+    starts with no saved Wi-Fi network at all. Rebuild it from the boot partition."""
+    if saved_wifi_connections():
+        return
+    for empty in Path("/etc/netplan").glob("90-NM-*.yaml"):
+        if empty.stat().st_size == 0:
+            log(f"Removing empty connection file {empty}")
+            empty.unlink()
+    wifi = wifi_from_boot_partition()
+    if not wifi:
+        log("No saved Wi-Fi network, and none on the boot partition to restore")
+        return
+    ssid, password = wifi
+    log(f"No saved Wi-Fi network: restoring '{ssid}' from the boot partition")
+    cmd = ["nmcli", "connection", "add", "type", "wifi", "con-name", ssid,
+           "ifname", dev, "ssid", ssid, "connection.autoconnect", "yes"]
+    if password:
+        cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+    r = run(*cmd)
+    if r and r.returncode == 0:
+        run("nmcli", "connection", "up", ssid, timeout=60)
+    else:
+        log(f"Could not restore it: {(r.stderr if r else '').strip()}")
+    run("sync")
+
+
+def main():
+    dev = wifi_device()
+    if not dev:
+        log("No Wi-Fi device; nothing to watch")
+        return 0
+    restore_lost_wifi(dev)
+    log(f"Watching {dev} ({signal(dev)})")
+
+    down_since = None
+    done = set()
+    last_retry = 0.0
+    while True:
+        ok, why = online()
+        now = time.monotonic()
+        if ok:
+            if down_since is not None:
+                log(f"Back online after {int(now - down_since)} s: {why} ({signal(dev)})")
+            down_since, done = None, set()
+        else:
+            if down_since is None:
+                down_since = now
+                log(f"Offline: {why} ({signal(dev)})")
+            down = now - down_since
+            if down >= RECONNECT_AFTER and "reconnect" not in done:
+                done.add("reconnect")
+                reconnect(dev)
+            elif down >= RELOAD_DRIVER_AFTER and "driver" not in done:
+                done.add("driver")
+                reload_driver(dev)
+            elif down >= REBOOT_AFTER and "reboot" not in done:
+                done.add("reboot")
+                last_retry = now
+                if may_reboot():
+                    log(f"Still offline after {int(down)} s: restarting the Pi")
+                    LAST_REBOOT.parent.mkdir(parents=True, exist_ok=True)
+                    LAST_REBOOT.write_text(str(time.time()))
+                    run("systemctl", "reboot")
+                else:
+                    log("Still offline, but the Pi was restarted for this recently; waiting")
+            elif "reboot" in done and now - last_retry >= 30 * 60:
+                # A long outage: keep trying the gentle fix every half hour.
+                last_retry = now
+                reconnect(dev)
+        time.sleep(CHECK_EVERY)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

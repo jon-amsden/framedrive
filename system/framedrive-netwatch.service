@@ -1,0 +1,12 @@
+[Unit]
+Description=FrameDrive: bring the Pi back onto the network when Wi-Fi drops
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/framedrive-netwatch
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
