@@ -518,6 +518,9 @@ html[data-tv] .weather li { gap: 0.15rem; align-content: center; padding-block: 
 html[data-tv] .weather .sky { width: 2.3rem; height: 2.3rem; }
 html[data-tv] .weather .now .sky { width: 5.5rem; height: 5.5rem; }
 html[data-tv] .weather .credit { margin-top: -0.4rem; font-size: 0.8rem; }
+html[data-tv] .weather .indoor { gap: 0.15rem; padding-block: 0.6rem; }
+html[data-tv] .weather .indoor .inside { font-size: 1.9rem; }
+html[data-tv] .weather .indoor span { font-size: 0.9rem; }
 .weather-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.1rem; align-items: stretch; }
 .weather-left { display: grid; gap: 1.1rem; grid-template-rows: 1fr auto; }
 .weather-bottom { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem; }
@@ -614,6 +617,8 @@ html[data-tv] .weather .credit { margin-top: -0.4rem; font-size: 0.8rem; }
 .tile-stat.bad b::before { background: var(--danger); transform: rotate(45deg) scale(0.85); }
 .chart-card { margin-bottom: 0.9rem; }
 html[data-tv] .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.8rem; }
+.tile-stat b { white-space: nowrap; }
+.tile-stat b .unit { margin-left: 0.25em; font-size: 0.5em; font-weight: 600; color: var(--muted); min-height: 0; }
 .tile-stat .bars {
   display: inline-flex; align-items: flex-end; gap: 0.12em; height: 0.8em; margin-right: 0.4em;
 }

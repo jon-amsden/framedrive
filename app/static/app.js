@@ -773,11 +773,10 @@ function paintIndoor(t) {
   if (t.today.heating_min || t.mode === "heat" || t.mode === "auto") used.push(`Heat on ${minutesLabel(t.today.heating_min)}`);
   if (t.today.cooling_min || t.mode === "cool") used.push(`Cooling on ${minutesLabel(t.today.cooling_min)}`);
   if (used.length) {
-    lines.push(`<span>${used.join(", ")} today</span>`);
-    if (t.today.since) {
-      const clock = new Date(t.today.since * 1000).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
-      lines.push(`<span>(counted since ${clock})</span>`);
-    }
+    const since = t.today.since
+      ? ` since ${new Date(t.today.since * 1000).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase()}`
+      : "";
+    lines.push(`<span>${used.join(", ")} today${since}</span>`);
   }
   $("indoor").innerHTML = lines.join("");
   // ecobee's own note; its all-clear ("no pending alerts or reminders") is left out.
@@ -1000,7 +999,7 @@ function drawChart(box, chart) {
     root.append(svg("text", { class: "tick", x: pad.left - 10, y: y(value) + 5, "text-anchor": "end" },
       `${Math.round(value)}${chart.unit}`));
   }
-  const marks = 5;
+  const marks = Math.max(2, Math.min(5, Math.floor((width - pad.left - pad.right) / 110)));
   for (let i = 0; i <= marks; i += 1) {
     const t = chart.from + ((chart.to - chart.from) * i) / marks;
     root.append(svg("text", { class: "tick", x: x(t), y: height - 8,
@@ -1069,7 +1068,7 @@ function drawChart(box, chart) {
   box.replaceChildren(root, tip);
 }
 
-function tile(label, value, detail = "", tone = "", before = null) {
+function tile(label, value, detail = "", tone = "", before = null, unit = "") {
   const node = document.createElement("div");
   node.className = `tile-stat ${tone}`;
   const name = document.createElement("span");
@@ -1077,6 +1076,12 @@ function tile(label, value, detail = "", tone = "", before = null) {
   const figure = document.createElement("b");
   figure.textContent = value;
   if (before) figure.prepend(before);
+  if (unit) {
+    const small = document.createElement("small");
+    small.className = "unit";
+    small.textContent = unit;
+    figure.append(small);
+  }
   const more = document.createElement("small");
   more.textContent = detail;
   node.append(name, figure, more);
@@ -1142,8 +1147,8 @@ function paintPi() {
   }
   if (has(now.signal)) {
     const [, lit, words] = signalGrade(now.signal);
-    tiles.push(tile("Wi-Fi", `${now.signal.toFixed(0)} dBm`, words, lit >= 3 ? "" : lit >= 2 ? "fair" : "weak",
-      signalBars(lit)));
+    tiles.push(tile("Wi-Fi", now.signal.toFixed(0), words, lit >= 3 ? "" : lit >= 2 ? "fair" : "weak",
+      signalBars(lit), "dBm"));
   } else {
     tiles.push(tile("Wi-Fi", "—", r.wifi === null ? "not connected" : ""));
   }
