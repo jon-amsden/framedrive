@@ -462,6 +462,9 @@ html[data-tv] #viewer { width: 68rem; max-height: calc(100vh - 2rem); }
 }
 .swatches button[aria-checked="true"] { box-shadow: 0 0 0 0.15rem var(--panel), 0 0 0 0.28rem var(--accent); }
 .framing input[type="color"] { width: 2.2rem; height: 1.75rem; padding: 0; border: 1px solid var(--line); border-radius: 0.4rem; background: none; }
+.framing #eyedropper { display: inline-flex; align-items: center; padding: 0.3rem 0.5rem; }
+.framing #eyedropper[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.stage.picking { cursor: crosshair; }
 #frame-note { min-height: 1.3em; margin-bottom: 0.7rem; }
 #frame-note.warn { color: var(--warn-text); background: var(--warn-bg); padding: 0.2rem 0.5rem; border-radius: 0.4rem; }
 .viewer-info h2 { margin: 0 0 0.2rem; font-size: 1.1rem; line-height: 1.3; overflow-wrap: anywhere; }

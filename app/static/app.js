@@ -1184,11 +1184,19 @@ const pinchDistance = () => {
   return Math.hypot(a.x - b.x, a.y - b.y);
 };
 $("stage").addEventListener("pointerdown", (event) => {
+  if (picker.on) {
+    pickAt(event.clientX, event.clientY, true);
+    return;
+  }
   $("stage").setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   $("stage").classList.add("dragging");
 });
 $("stage").addEventListener("pointermove", (event) => {
+  if (picker.on) {
+    if (event.pointerType === "mouse") pickAt(event.clientX, event.clientY, false);
+    return;
+  }
   const last = pointers.get(event.pointerId);
   if (!last || !frame.aspect) return;
   const before = pointers.size === 2 ? pinchDistance() : 0;
@@ -1263,6 +1271,108 @@ $("swatches").replaceChildren(
   })
 );
 new ResizeObserver(paintFrame).observe($("stage"));
+
+// The eyedropper: press it, then click or tap the picture to use that colour
+// as the background. With a mouse the background follows the pointer until
+// you click. Pictures from other sites are read through the Pi, because
+// browsers will not let a page read the colours of another site's picture.
+const picker = { on: false, session: -1, pixels: null, loading: null };
+
+function setPicking(on) {
+  picker.on = on;
+  $("eyedropper").setAttribute("aria-pressed", String(on));
+  $("stage").classList.toggle("picking", on);
+  $("stage").style.background = frame.bg; // drop any colour that was only being previewed
+  $("stage-hint").textContent = on ? "Click or tap the picture to pick its colour" : "";
+  if (!on) paintStageHint();
+  if (on) readablePixels().catch(() => {});
+}
+
+function readablePixels() {
+  const img = $("stage-img");
+  const src = img.currentSrc || img.src;
+  if (picker.session === viewer.session && picker.src === src && picker.loading) return picker.loading;
+  picker.session = viewer.session;
+  picker.src = src;
+  picker.pixels = null;
+  const url = new URL(src, location.href);
+  const readable = url.origin === location.origin
+    ? url.href
+    : `/api/explore/readable?url=${encodeURIComponent(url.href)}`;
+  const session = viewer.session;
+  picker.loading = new Promise((resolve, reject) => {
+    const copy = new Image();
+    copy.onload = () => {
+      const scale = Math.min(1, 800 / Math.max(copy.naturalWidth, copy.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(copy.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(copy.naturalHeight * scale));
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(copy, 0, 0, canvas.width, canvas.height);
+      if (session === picker.session) picker.pixels = context;
+      resolve(context);
+    };
+    copy.onerror = () => reject(new Error("The colours of this picture could not be read."));
+    copy.src = readable;
+  });
+  picker.loading.catch(() => {
+    if (session === picker.session) picker.loading = null; // try again next time
+  });
+  return picker.loading;
+}
+
+function colourAt(context, clientX, clientY) {
+  const box = $("stage-img").getBoundingClientRect();
+  const u = (clientX - box.left) / box.width;
+  const v = (clientY - box.top) / box.height;
+  if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null; // on the background, not the picture
+  const { width, height } = context.canvas;
+  // Average a few pixels so one speck of noise does not decide the colour.
+  const r = 2;
+  const x = clamp(Math.floor(u * width) - r, 0, Math.max(0, width - 2 * r - 1));
+  const y = clamp(Math.floor(v * height) - r, 0, Math.max(0, height - 2 * r - 1));
+  const w = Math.min(2 * r + 1, width);
+  const h = Math.min(2 * r + 1, height);
+  const data = context.getImageData(x, y, w, h).data;
+  const sum = [0, 0, 0];
+  for (let i = 0; i < data.length; i += 4) {
+    sum[0] += data[i];
+    sum[1] += data[i + 1];
+    sum[2] += data[i + 2];
+  }
+  const count = data.length / 4;
+  return "#" + sum.map((s) => Math.round(s / count).toString(16).padStart(2, "0")).join("");
+}
+
+async function pickAt(clientX, clientY, commit) {
+  let context = picker.session === viewer.session ? picker.pixels : null;
+  if (!context) {
+    if (!commit) return; // still loading; the preview can wait
+    try {
+      context = await readablePixels();
+    } catch (error) {
+      setPicking(false);
+      $("frame-note").className = "note warn";
+      $("frame-note").textContent = error.message;
+      return;
+    }
+  }
+  if (!picker.on) return;
+  const colour = colourAt(context, clientX, clientY);
+  if (!colour) return;
+  if (commit) {
+    frame.bg = colour;
+    setPicking(false);
+    paintFrame();
+  } else {
+    $("stage").style.background = colour;
+  }
+}
+
+$("eyedropper").addEventListener("click", () => setPicking(!picker.on && Boolean(frame.aspect)));
+$("stage").addEventListener("pointerleave", () => {
+  if (picker.on) $("stage").style.background = frame.bg;
+});
 
 // ---------------------------------------------------------------------------
 // The picture dialog: frames a picture from Explore before adding it, or
@@ -1429,6 +1539,7 @@ $("viewer").addEventListener("close", () => {
   viewer.session += 1;
   pointers.clear();
   setMoving(false);
+  setPicking(false);
   $("stage-img").removeAttribute("src");
   frame.aspect = 0;
   if (tv) setTimeout(focusFallback.ifLost, 0);
@@ -1895,7 +2006,8 @@ function goBack() {
   } else if ($("tvpic").open) {
     $("tvpic").close();
   } else if ($("viewer").open) {
-    if (moving) setMoving(false);
+    if (picker.on) setPicking(false);
+    else if (moving) setMoving(false);
     else $("viewer").close();
   } else if (!$("keys").hidden) {
     hideKeys();

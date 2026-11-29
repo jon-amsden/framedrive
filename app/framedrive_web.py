@@ -821,6 +821,15 @@ def explore_aic_preview(image_id, width):
     return Response(body, mimetype=content_type, headers={"Cache-Control": "max-age=604800"})
 
 
+@app.get("/api/explore/readable")
+def explore_readable():
+    """A copy of a collection's preview served from the Pi. Browsers will not
+    let a page read the colours of a picture from another site, and the
+    eyedropper needs to. The address is checked against DOWNLOAD_HOSTS."""
+    body, content_type = sources.fetch_small(str(request.args.get("url", "")))
+    return Response(body, mimetype=content_type, headers={"Cache-Control": "max-age=604800"})
+
+
 @app.post("/api/explore/import")
 def explore_import():
     """Download a picture from one of the open collections into the library."""
