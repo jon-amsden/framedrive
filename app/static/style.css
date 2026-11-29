@@ -613,7 +613,14 @@ html[data-tv] .weather .credit { margin-top: -0.4rem; font-size: 0.8rem; }
 }
 .tile-stat.bad b::before { background: var(--danger); transform: rotate(45deg) scale(0.85); }
 .chart-card { margin-bottom: 0.9rem; }
-html[data-tv] .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+html[data-tv] .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.8rem; }
+.tile-stat .bars {
+  display: inline-flex; align-items: flex-end; gap: 0.12em; height: 0.8em; margin-right: 0.4em;
+}
+.tile-stat .bars i { display: block; width: 0.22em; background: var(--line); }
+.tile-stat .bars i.lit { background: var(--good); }
+.tile-stat.fair .bars i.lit { background: var(--accent); }
+.tile-stat.weak .bars i.lit { background: var(--danger); }
 html[data-tv] .charts .chart-card { margin: 0; }
 .chart { position: relative; margin-top: 0.5rem; }
 .chart svg { display: block; width: 100%; height: auto; }

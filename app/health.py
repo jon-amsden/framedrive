@@ -1,5 +1,5 @@
-"""How the Pi is doing: its temperature, how busy it is, its memory, and
-whether it has had to slow itself down. Every figure is read from the Pi's own
+"""How the Pi is doing: its temperature, how busy it is, its memory, its Wi-Fi
+signal, and whether it has had to slow itself down. Every figure is read from the Pi's own
 sensors and counters; nothing here is estimated.
 
 A reading is taken every ten seconds and kept in memory for a day. One line a
@@ -59,6 +59,25 @@ def _memory():
     return values["MemTotal"] - values["MemAvailable"], values["MemTotal"]
 
 
+def _signal():
+    """(interface, Wi-Fi signal in dBm) as the Wi-Fi driver reports it now, or None
+    when there is no Wi-Fi connection (or the Pi is on a cable)."""
+    try:
+        lines = Path("/proc/net/wireless").read_text().splitlines()[2:]
+    except OSError:
+        return None
+    for line in lines:
+        name, _, rest = line.partition(":")
+        fields = rest.split()
+        try:
+            level = float(fields[2].rstrip("."))
+        except (IndexError, ValueError):
+            continue
+        if -110 < level < 0:  # 0 or less than -110 means the driver has no reading
+            return name.strip(), level
+    return None
+
+
 def flags():
     """What the Pi itself reports about its power supply and heat. Each entry is
     {"now": ..., "since_start": ...}; a value is None where the Pi does not say."""
@@ -82,7 +101,7 @@ def flags():
 class Health:
     def __init__(self):
         self.lock = threading.Lock()
-        self.fine = deque(maxlen=KEEP_FINE)  # (when, temperature, busy %, memory %, clock MHz)
+        self.fine = deque(maxlen=KEEP_FINE)  # (when, temperature, busy %, memory %, clock MHz, Wi-Fi dBm)
         self.minutes = []  # the same, one a minute, as far back as KEEP_DAYS
         self.started = False
 
@@ -99,8 +118,8 @@ class Health:
         try:
             for line in LOG.read_text().splitlines():
                 parts = line.split(",")
-                if len(parts) == 5 and float(parts[0]) >= cutoff:
-                    rows.append(tuple(float(p) if p else None for p in parts))
+                if len(parts) in (5, 6) and float(parts[0]) >= cutoff:  # lines from before Wi-Fi was read have 5
+                    rows.append(tuple(float(p) if p else None for p in parts + [""] * (6 - len(parts))))
         except (OSError, ValueError):
             pass
         self.minutes = rows
@@ -125,8 +144,10 @@ class Health:
                 busy = 100.0 * (now[0] - last[0]) / (now[1] - last[1])
             last = now
             memory = _memory()
+            signal = _signal()
             row = (time.time(), _number(TEMPERATURE, 1000.0), busy,
-                   100.0 * memory[0] / memory[1] if memory else None, _number(CLOCK, 1000.0))
+                   100.0 * memory[0] / memory[1] if memory else None, _number(CLOCK, 1000.0),
+                   signal[1] if signal else None)
             pending.append(row)
             with self.lock:
                 self.fine.append(row)
@@ -134,7 +155,7 @@ class Health:
                 def mean(i):
                     values = [r[i] for r in pending if r[i] is not None]
                     return sum(values) / len(values) if values else None
-                minute = (pending[-1][0], mean(1), mean(2), mean(3), mean(4))
+                minute = (pending[-1][0], mean(1), mean(2), mean(3), mean(4), mean(5))
                 pending = []
                 with self.lock:
                     self.minutes.append(minute)
@@ -186,6 +207,7 @@ class Health:
                     "mean": round(sum(values) / len(values), 1)}
 
         memory = _memory()
+        signal = _signal()
         uptime = None
         try:
             uptime = float(Path("/proc/uptime").read_text().split()[0])
@@ -195,14 +217,16 @@ class Health:
             "hours": hours, "from": since, "to": now, "every": step,
             "now": None if not latest else {
                 "at": latest[0], "temperature": latest[1], "busy": latest[2],
-                "memory": latest[3], "clock": latest[4]},
+                "memory": latest[3], "clock": latest[4], "signal": latest[5]},
+            "wifi": signal[0] if signal else None,
             "memory_mb": None if not memory else {"used": round(memory[0]), "total": round(memory[1])},
             "processors": os.cpu_count(),
             "uptime": uptime,
             "flags": flags(),
             "time": [round(group[-1][0]) for group in points],
             "temperature": series(1), "busy": series(2), "memory": series(3), "clock": series(4),
-            "summary": {"temperature": summary(1), "busy": summary(2)},
+            "signal": series(5),
+            "summary": {"temperature": summary(1), "busy": summary(2), "signal": summary(5)},
         }
 
 

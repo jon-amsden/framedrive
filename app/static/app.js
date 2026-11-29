@@ -987,7 +987,7 @@ function timeLabel(seconds, hours) {
 function drawChart(box, chart) {
   const width = Math.max(320, box.clientWidth);
   const height = Math.max(180, Math.round(Math.min(width * 0.26, window.innerHeight * 0.26)));
-  const pad = { left: 56, right: 76, top: 14, bottom: 30 };
+  const pad = { left: chart.unit.length > 2 ? 78 : 56, right: chart.unit.length > 2 ? 96 : 76, top: 14, bottom: 30 };
   const x = (t) => pad.left + ((t - chart.from) / (chart.to - chart.from)) * (width - pad.left - pad.right);
   const y = (v) => pad.top + (1 - (v - chart.low) / (chart.high - chart.low)) * (height - pad.top - pad.bottom);
   const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height, role: "img" });
@@ -1069,13 +1069,14 @@ function drawChart(box, chart) {
   box.replaceChildren(root, tip);
 }
 
-function tile(label, value, detail = "", tone = "") {
+function tile(label, value, detail = "", tone = "", before = null) {
   const node = document.createElement("div");
   node.className = `tile-stat ${tone}`;
   const name = document.createElement("span");
   name.textContent = label;
   const figure = document.createElement("b");
   figure.textContent = value;
+  if (before) figure.prepend(before);
   const more = document.createElement("small");
   more.textContent = detail;
   node.append(name, figure, more);
@@ -1091,6 +1092,24 @@ function duration(seconds) {
 
 function range(summary, unit) {
   return summary ? `Lowest ${summary.low}${unit}, average ${summary.mean}${unit}, highest ${summary.high}${unit} in this time.` : "";
+}
+
+// How a Wi-Fi signal is usually described, by its strength in dBm: [at least, bars, words].
+const SIGNAL_GRADES = [[-55, 4, "excellent"], [-67, 3, "good"], [-75, 2, "fair"], [-85, 1, "weak"], [-Infinity, 0, "very weak"]];
+const signalGrade = (dbm) => SIGNAL_GRADES.find(([least]) => dbm >= least);
+
+// Four square bars, as many lit as the signal earns.
+function signalBars(lit) {
+  const bars = document.createElement("span");
+  bars.className = "bars";
+  bars.setAttribute("aria-hidden", "true");
+  for (let i = 1; i <= 4; i += 1) {
+    const bar = document.createElement("i");
+    bar.style.height = `${25 * i}%`;
+    if (i <= lit) bar.className = "lit";
+    bars.append(bar);
+  }
+  return bars;
 }
 
 function paintPi() {
@@ -1121,6 +1140,13 @@ function paintPi() {
       : ["Steady", "right now", "good"];
     tiles.push(tile("Power supply", ...power));
   }
+  if (has(now.signal)) {
+    const [, lit, words] = signalGrade(now.signal);
+    tiles.push(tile("Wi-Fi", `${now.signal.toFixed(0)} dBm`, words, lit >= 3 ? "" : lit >= 2 ? "fair" : "weak",
+      signalBars(lit)));
+  } else {
+    tiles.push(tile("Wi-Fi", "—", r.wifi === null ? "not connected" : ""));
+  }
   if (has(r.uptime)) tiles.push(tile("Running for", duration(r.uptime), ""));
   $("pi-tiles").replaceChildren(...tiles);
 
@@ -1141,6 +1167,16 @@ function paintPi() {
   } else {
     $("pi-busy").replaceChildren();
     $("pi-busy-note").textContent = "No readings in this time yet.";
+  }
+  const signals = (r.signal || []).filter(has);
+  if (signals.length) {
+    drawChart($("pi-signal"), { ...frame, values: r.signal, unit: " dBm",
+      low: Math.min(-90, Math.floor(Math.min(...signals) / 10) * 10), high: -30,
+      limit: -75, limitLabel: "below this, weak" });
+    $("pi-signal-note").textContent = range(r.summary.signal, " dBm");
+  } else {
+    $("pi-signal").replaceChildren();
+    $("pi-signal-note").textContent = "No Wi-Fi readings in this time.";
   }
 }
 
