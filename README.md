@@ -137,6 +137,59 @@ which on the TV it was written against (a 2024 Frame) asks for no pairing. It
 may differ or be missing on other models and after TV updates. Give the TV a
 fixed address in your router, or the setting will go stale.
 
+## The bus picture
+
+Off by default. A picture for Art Mode that shows where your buses are: a map
+of the routes that call at the stops you name, every bus on those routes with
+the place it is heading for, and the next arrivals at each of your stops. It
+is drawn dark, because large light areas glare on a TV in Art Mode.
+
+Using it is choosing a picture:
+
+1. The Pi keeps one picture called **Buses** in **My Photos** on the TV.
+2. Choose it in Art Mode. Within about ten seconds the live picture takes its
+   place, and the Pi redraws it every minute.
+3. Choose any other picture and the Pi removes its live picture and goes
+   quiet. Left alone, it stops after 30 minutes and puts back the picture that
+   was showing before.
+
+To turn it on, set these in `/etc/framedrive.conf` (see [Settings](#settings))
+and run `sudo systemctl restart framedrive-live`:
+
+- `FRAMEDRIVE_TV_ADDRESS`, the TV's address on your network.
+- `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES` and `FRAMEDRIVE_BUS_ARRIVALS`:
+  your transit agency's timetable (a GTFS zip) and its live vehicle-position
+  and trip-update feeds (GTFS-realtime). Agencies list these on an "open data"
+  or "developers" page. Feeds that need a key in a header are not supported.
+- `FRAMEDRIVE_BUS_STOPS`, the numbers of the stops you use, for example
+  `1234,1240,2051`. The routes that call there are the ones followed.
+- Optionally `FRAMEDRIVE_BUS_HOME`, as `latitude,longitude`, to centre the map
+  there and mark it.
+
+Know what you are turning on:
+
+- **Every update is saved on the TV.** Art Mode shows only pictures the TV has
+  stored, so each new picture (under 1 MB) is written to the TV's own storage
+  and the one before is deleted. That storage is soldered in and wears with
+  writing. This is why there is a time limit, at least 30 seconds between
+  updates, and a ceiling of 300 pictures a day.
+- **It uses up picture numbers.** The TV numbers the pictures in My Photos and
+  does not hand a number out twice. Nobody here has seen what it does when the
+  four digits run out, so the Pi stops loading pictures at number 9900.
+- **It stops if the TV's numbering surprises it.** A new picture should get a
+  number above every one before it. If it does not, the TV may have replaced
+  one of your pictures, and the Pi loads nothing more until you run
+  `sudo systemctl restart framedrive-live`.
+- **It shows what the agency reports.** Positions and arrival times are the
+  agency's own. The picture carries the time of its data, and if the feed goes
+  quiet it says so instead of leaving old buses on the map.
+- **Your choice can lose once.** A picture chosen on the TV in the instant a
+  new live picture appears can be replaced by it. Choose again.
+
+`journalctl -u framedrive-live -e` shows what it is doing. It uses the same
+unofficial Art Mode service as [above](#letting-the-pi-ask-the-tv), and was
+written against one 2024 Frame.
+
 ## On the TV screen
 
 Connect the Pi's HDMI port to the TV as well, and the Pi shows the same page
@@ -319,6 +372,11 @@ feeds) to `app/sources.py` and list its image host in `DOWNLOAD_HOSTS`.
 | `FRAMEDRIVE_SCREEN` | `on` or `off`: show the page on the TV screen over HDMI. Run `sudo ./install.sh` again after changing it. |
 | `FRAMEDRIVE_AUTO_IMPORT` | `on` or `off` (default): after a push, press the TV's buttons to save the new photos into Art Mode. Read [what it does](#saving-the-new-photos-automatically) first. Takes effect on the next push. |
 | `FRAMEDRIVE_TV_ADDRESS` | Optional: the TV's address on your network, for [confirming what it saved and turning mats off](#letting-the-pi-ask-the-tv). Empty (default): the Pi never contacts the TV. Takes effect on the next push. |
+| `FRAMEDRIVE_BUS_STOPS` | Stop numbers for [the bus picture](#the-bus-picture), separated by commas. Empty (default): off. |
+| `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Addresses of your transit agency's timetable (GTFS zip) and live feeds (GTFS-realtime vehicle positions and trip updates). |
+| `FRAMEDRIVE_BUS_HOME` | Optional `latitude,longitude` to centre the bus map on and mark as home. Empty: the middle of your stops. |
+| `FRAMEDRIVE_BUS_EVERY`, `FRAMEDRIVE_BUS_MINUTES` | Seconds between updates of the bus picture (default 60, at least 30) and minutes until it stops by itself (default 30). |
+| `FRAMEDRIVE_BUS_THEME` | `dark` (default) or `light`. |
 
 ## How it is put together
 
@@ -331,6 +389,7 @@ feeds) to `app/sources.py` and list its image host in `DOWNLOAD_HOSTS`.
 | `framedrive-power.path` → `framedrive-usb power` | root | Shuts down or restarts the Pi when the web page asks |
 | `framedrive-kiosk.service` → `cage` → `framedrive-kiosk` → Chromium | `framedrive-kiosk` (unprivileged) | Shows the page full-screen on HDMI, at 1080p, from boot. Takes the place of the text login on the first console |
 | `framedrive-remote.service` → `framedrive-remote` → `cec-client` | root | Turns the TV remote's buttons (HDMI-CEC) into key presses on a virtual keyboard |
+| `framedrive-live.service` → `framedrive-live` (+ `transit.py`, `frametv.py`) | `framedrive` (unprivileged, sandboxed) | [The bus picture](#the-bus-picture): watches which picture the TV shows, draws the live one and stores it on the TV. Keeps the timetable and its notes in `/var/lib/framedrive/live` |
 
 The web process cannot touch the drive image or the USB gadget; it can only ask
 for a sync. The drive image is a disposable copy and is rebuilt automatically

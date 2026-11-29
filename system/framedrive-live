@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""FrameDrive live pictures: a picture on the TV that keeps itself up to date.
+
+There is one so far, the bus picture: a map around home with every bus on the
+routes that call at your stops, and the next arrivals at those stops.
+
+Art Mode only shows pictures the TV has stored, so this is how it works:
+
+  * The Pi stores one "poster" picture on the TV. Choosing it on the TV is the
+    signal to start.
+  * While the poster, or the live picture that takes its place, is the chosen
+    picture, the Pi draws a new one every FRAMEDRIVE_BUS_EVERY seconds, stores
+    it on the TV, shows it, and deletes the one before. One live picture is on
+    the TV at a time.
+  * Choose any other picture and the Pi deletes its live picture and goes
+    quiet. After FRAMEDRIVE_BUS_MINUTES it stops by itself and puts back the
+    picture that was showing before.
+
+Every update writes a picture to the TV's storage and uses up one of the TV's
+picture numbers, which it does not hand out twice. Hence the limits: a
+minimum of 30 seconds between updates, a time limit, a daily maximum, and a
+full stop if the TV's numbering ever does something unexpected.
+
+Needs FRAMEDRIVE_TV_ADDRESS, FRAMEDRIVE_BUS_STOPS and the three FRAMEDRIVE_BUS_
+addresses of a transit agency's data; without them it exits.
+"""
+
+import json
+import math
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+for _folder in ("/opt/framedrive", str(Path(__file__).resolve().parent.parent / "app")):
+    if Path(_folder, "frametv.py").exists():
+        sys.path.insert(0, _folder)
+        break
+import transit  # noqa: E402
+from frametv import MY_PHOTOS, ArtChannel, TVError, tv_power_state  # noqa: E402
+
+DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "live"
+TV = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
+STOPS = [s for s in re.split(r"[\s,]+", os.environ.get("FRAMEDRIVE_BUS_STOPS") or "") if s]
+HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_BUS_HOME") or "").strip()) if v]
+WIDTH_KM = float(os.environ.get("FRAMEDRIVE_BUS_WIDTH_KM") or 8)
+EVERY = max(30, int(os.environ.get("FRAMEDRIVE_BUS_EVERY") or 60))
+MINUTES = max(1, int(os.environ.get("FRAMEDRIVE_BUS_MINUTES") or 30))
+PER_DAY = int(os.environ.get("FRAMEDRIVE_BUS_MAX_PER_DAY") or 300)
+THEME = (os.environ.get("FRAMEDRIVE_BUS_THEME") or "dark").strip().lower()
+SIZE = tuple(int(v) for v in (os.environ.get("FRAMEDRIVE_DISPLAY") or "3840x2160").lower().split("x"))
+
+# The transit agency's timetable (a GTFS zip) and live feeds (GTFS-realtime).
+GTFS_URL = (os.environ.get("FRAMEDRIVE_BUS_GTFS") or "").strip()
+VEHICLES_URL = (os.environ.get("FRAMEDRIVE_BUS_VEHICLES") or "").strip()
+ARRIVALS_URL = (os.environ.get("FRAMEDRIVE_BUS_ARRIVALS") or "").strip()
+# Where to ask for the streets (OpenStreetMap, through an Overpass server); "off" for a map without them.
+STREETS_URL = (os.environ.get("FRAMEDRIVE_BUS_STREETS") or "https://overpass-api.de/api/interpreter").strip()
+
+STATE_FILE = DATA / "state.json"
+STATUS_FILE = DATA / "status.json"
+POLL = 5  # seconds between looks at which picture the TV shows
+HOUSEKEEPING = 30 * 60  # seconds between checks of the poster and the timetable
+TIMETABLE_DAYS = 7  # fetch the timetable again when it is this old
+HIGHEST_NUMBER = 9900  # stop before the TV's four-digit picture numbers run out: what happens there is unknown
+FEED_QUIET = 180  # seconds without fresh bus data before the picture says so
+SETTLE = 1.5  # seconds: a picture chosen on the TV while one is loading takes effect only after the load
+
+
+class Halt(Exception):
+    """Something about the TV is not as expected: stop loading pictures until a person has looked."""
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def write_json(path, value):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value))
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+_status = None
+
+
+def set_status(state, message):
+    """Record what the service is doing, for people. Written only when it changes."""
+    global _status
+    if (state, message) != _status:
+        _status = (state, message)
+        write_json(STATUS_FILE, {"state": state, "message": message, "at": time.time()})
+
+
+def fetch(url, timeout=20, data=None):
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "FrameDrive"})
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        return reply.read()
+
+
+def number(content_id):
+    digits = re.sub(r"\D", "", content_id or "")
+    return int(digits) if digits else 0
+
+
+def clock(when):
+    return time.strftime("%-I:%M %p", time.localtime(when)).lower()
+
+
+class Buses:
+    """Draws the bus picture."""
+
+    def __init__(self):
+        self.network = self.view = self.base = None
+        self.key = None  # what the map was drawn from: a changed one means a new poster
+        self.fresh_at = 0  # when bus data last arrived
+        self.said_quiet = False
+        self.refetch = False
+        self.streets = None
+        self.streets_tried = 0
+
+    def find_streets(self):
+        """The streets under the map, asked for once and kept. The box asked
+        for is rounded out to a twentieth of a degree (about 5 km), so the
+        request does not say where on the map home is."""
+        south, west, north, east = self.view.bounds()
+        box = [math.floor(south * 20) / 20, math.floor(west * 20) / 20,
+               math.ceil(north * 20) / 20, math.ceil(east * 20) / 20]
+        kept = DATA / "streets.json"
+        try:
+            saved = json.loads(kept.read_text())
+            if saved.get("box") == box:
+                return saved["streets"]
+        except (OSError, ValueError, KeyError):
+            pass
+        if STREETS_URL.lower() == "off" or (self.streets_tried and time.monotonic() - self.streets_tried < 3600):
+            return None  # switched off, or asked within the last hour without luck
+        self.streets_tried = time.monotonic()
+        try:
+            query = urllib.parse.urlencode({"data": transit.street_query(*box)}).encode()
+            streets = transit.read_streets(fetch(STREETS_URL, timeout=150, data=query))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log(f"streets not fetched ({exc}); drawing the map without them for now")
+            return None
+        write_json(kept, {"box": box, "streets": streets})
+        log(f"streets fetched ({len(streets)} roads)")
+        return streets
+
+    def prepare(self):
+        """Have the timetable and the map ready. Slow the first time."""
+        zip_path = DATA / "gtfs.zip"
+        age = time.time() - zip_path.stat().st_mtime if zip_path.exists() else None
+        if age is None or age > TIMETABLE_DAYS * 86400 or (self.refetch and age > 86400):
+            try:
+                tmp = DATA / "gtfs.zip.tmp"
+                tmp.write_bytes(fetch(GTFS_URL, timeout=120))
+                os.replace(tmp, zip_path)
+                self.network = None
+                log("timetable fetched")
+            except OSError as exc:
+                if age is None:
+                    raise
+                log(f"timetable not refreshed ({exc}); using the one from {age / 86400:.0f} days ago")
+            self.refetch = False
+        if self.network is None:
+            self.network = transit.load_network(str(zip_path), str(DATA / "network.json"), STOPS)
+            self.base = self.view = None
+        if not self.network["my_stops"]:
+            raise Halt("none of the stops in FRAMEDRIVE_BUS_STOPS are in the timetable")
+        if self.view is None:
+            stops = [self.network["stops"][s] for s in self.network["my_stops"]]
+            lat, lon = HOME[:2] if len(HOME) >= 2 else (
+                sum(s[1] for s in stops) / len(stops), sum(s[2] for s in stops) / len(stops))
+            self.view = transit.View(lat, lon, WIDTH_KM, SIZE, shift=(0.14, 0.0))
+            self.place = (lat, lon)
+        if self.streets is None:
+            self.streets = self.find_streets()
+            if self.streets:
+                self.base = None
+        if self.base is None:
+            self.key = json.dumps([transit.MAP_VERSION, self.network["key"], self.place, WIDTH_KM, SIZE, THEME,
+                                   bool(self.streets)])
+            transit.use_theme(THEME)
+            base_file, key_file = DATA / "base.png", DATA / "base.key"
+            if base_file.exists() and key_file.exists() and key_file.read_text() == self.key:
+                self.base = transit.Image.open(base_file).convert("RGB")
+            else:
+                credit = "  ·  ".join(part for part in (
+                    f"Bus data: {self.network['agency']}" if self.network.get("agency") else "",
+                    "Streets © OpenStreetMap contributors" if self.streets else "") if part)
+                self.base = transit.base_map(self.network, self.view, "home" if len(HOME) >= 2 else "",
+                                             self.streets, credit)
+                self.base.save(base_file)
+                key_file.write_text(self.key)
+                log("map drawn")
+
+    def poster(self):
+        routes = ", ".join(sorted((self.network["routes"][r]["name"] for r in self.network["tracked"]),
+                                  key=lambda name: (len(name), name)))
+        return transit.jpeg(transit.draw_poster(self.base, self.view, [
+            "Choose this picture to see where the buses are.",
+            f"Routes {routes}, updated every {EVERY} seconds",
+            f"for {MINUTES} minutes. Choose another picture to stop.",
+        ]))
+
+    def frame(self):
+        """The picture for this moment as JPEG bytes, or None when there is
+        nothing new worth storing on the TV."""
+        try:
+            stamp, vehicles = transit.read_vehicles(fetch(VEHICLES_URL))
+            _, arrivals = transit.read_arrivals(fetch(ARRIVALS_URL))
+        except (OSError, ValueError, IndexError, transit.struct.error) as exc:
+            log(f"bus feed: {exc}")
+            stamp, vehicles, arrivals = 0, [], {}
+        now = time.time()
+        if stamp and now - stamp < FEED_QUIET:
+            self.fresh_at, self.said_quiet = stamp, False
+            unknown = sum(1 for bus in vehicles if bus.get("trip") not in self.network["trips"])
+            if vehicles and unknown > len(vehicles) / 2:
+                self.refetch = True  # the timetable has changed under us
+            image, _ = transit.draw_frame(self.base, self.network, self.view, vehicles, arrivals, stamp)
+            return transit.jpeg(image)
+        if self.said_quiet or now - self.fresh_at < FEED_QUIET:
+            return None  # the picture on the TV carries its own time; say "no data" once, not every minute
+        self.said_quiet = True
+        note = f"no bus data since {clock(self.fresh_at)}" if self.fresh_at else "no bus data"
+        image, _ = transit.draw_frame(self.base, self.network, self.view, [], {}, now, note=note)
+        return transit.jpeg(image)
+
+
+class Live:
+    def __init__(self):
+        self.state = read_json(STATE_FILE)
+        self.state.setdefault("armed", True)
+        self.buses = Buses()
+        self.kept_at = 0
+
+    def save(self):
+        write_json(STATE_FILE, self.state)
+
+    def ours(self):
+        """Every picture on the TV that is this service's: the poster, the live
+        picture, and any it has not yet managed to delete."""
+        return {self.state.get("poster"), self.state.get("frame"), *self.state.get("stray", [])} - {None}
+
+    def tidy(self, tv, showing):
+        """Delete the live pictures that are no longer the one on screen."""
+        stray = set(self.state.get("stray", []))
+        if self.state.get("frame") and self.state["frame"] != showing:
+            stray.add(self.state["frame"])
+            self.state["frame"] = None
+        if showing in stray:  # one of ours is on screen after all: it is the live picture
+            stray.discard(showing)
+            self.state["frame"] = showing
+        self.state["stray"] = sorted(stray)
+        self.save()
+        if stray:
+            try:
+                tv.delete(sorted(stray))
+            except TVError as exc:
+                log(f"could not delete {len(stray)} old live picture(s) yet ({exc})")
+                return
+            self.state["stray"] = []
+            self.save()
+
+    # --- one load onto the TV, with the checks that guard the TV's other pictures
+
+    def load(self, tv, data):
+        top = self.state.get("top")
+        if top is None:
+            raise Halt("the TV's pictures have not been counted yet")
+        if top >= HIGHEST_NUMBER:
+            raise Halt(f"the TV's picture numbers are nearly used up (at {top}); not loading more")
+        new = tv.load(data)
+        if number(new) <= top:
+            raise Halt(f"the TV gave a new picture the number {number(new)}, not above {top}: "
+                       "it may have replaced one of your pictures. Stopped.")
+        self.state["top"] = number(new)
+        today = time.strftime("%Y-%m-%d")
+        if self.state.get("day") != today:
+            self.state["day"], self.state["loads"] = today, 0
+        self.state["loads"] = self.state.get("loads", 0) + 1
+        self.save()
+        return new
+
+    def housekeeping(self):
+        """The timetable, the map, and on the TV: the poster in place, no stray live picture."""
+        self.buses.prepare()
+        with ArtChannel(TV) as tv:
+            mine = {item["content_id"] for item in tv.photos()
+                    if isinstance(item, dict) and item.get("category_id") == MY_PHOTOS
+                    and str(item.get("content_id", "")).startswith("MY_F")}
+            self.state["top"] = max([number(c) for c in mine] + [self.state.get("top") or 0])
+            current = tv.current().get("content_id")
+            self.state["stray"] = [c for c in self.state.get("stray", []) if c in mine]
+            if self.state.get("frame") not in mine:
+                self.state["frame"] = None
+            self.tidy(tv, current)
+            poster = self.state.get("poster")
+            if poster and poster in mine and self.state.get("poster_key") != self.buses.key and poster != current:
+                tv.delete([poster])  # the map has changed: a new poster
+                poster = None
+            if not poster or poster not in mine:
+                self.state["poster"] = self.load(tv, self.buses.poster())
+                self.state["poster_key"] = self.buses.key
+                log(f"poster stored on the TV as {self.state['poster']}")
+            self.save()
+        self.kept_at = time.monotonic()
+
+    # --- watching, and playing
+
+    def watch(self):
+        """One look at the TV while nothing is playing. Returns how long to wait."""
+        try:
+            if tv_power_state(TV) != "on":
+                return 20
+        except (OSError, ValueError):
+            return 30
+        with ArtChannel(TV) as tv:
+            if not tv.art_mode():
+                return 10
+            current = tv.current()
+        chosen = current.get("content_id")
+        if chosen in self.ours():
+            if self.state["armed"]:
+                self.play()
+                return 1
+            return POLL
+        before = {"content_id": chosen, "category_id": current.get("category_id")}
+        if not self.state["armed"] or self.state.get("before") != before:
+            self.state["armed"], self.state["before"] = True, before
+            self.save()
+        if not self.state.get("poster") or time.monotonic() - self.kept_at > HOUSEKEEPING:
+            self.housekeeping()
+        set_status("watching", "Choose the Buses picture on the TV to start")
+        return POLL
+
+    def play(self):
+        self.buses.prepare()
+        log("the bus picture was chosen: live")
+        began, due, sent = time.monotonic(), 0.0, 0
+        while True:
+            picture = None
+            if time.monotonic() >= due:
+                due = time.monotonic() + EVERY
+                picture = self.buses.frame()
+            with ArtChannel(TV) as tv:
+                if not tv.art_mode():
+                    time.sleep(POLL)  # someone is watching television: wait
+                    continue
+                showing = tv.current().get("content_id")
+                if showing not in self.ours():
+                    return self.stop(tv, showing, "another picture was chosen", sent)
+                if time.monotonic() - began > MINUTES * 60:
+                    return self.finish(tv, f"{MINUTES} minutes are up", sent)
+                if self.state.get("day") == time.strftime("%Y-%m-%d") and self.state.get("loads", 0) >= PER_DAY:
+                    return self.finish(tv, f"today's limit of {PER_DAY} pictures is reached", sent)
+                if picture:
+                    new = self.load(tv, picture)
+                    self.state["stray"] = self.state.get("stray", []) + [new]  # ours, on the TV, not yet shown
+                    self.save()
+                    time.sleep(SETTLE)
+                    showing = tv.current().get("content_id")
+                    if showing not in self.ours():
+                        return self.stop(tv, showing, "another picture was chosen", sent)
+                    tv.show(new)
+                    self.tidy(tv, new)
+                    sent += 1
+                    set_status("live", f"Showing live buses since {clock(time.time() - (time.monotonic() - began))}")
+            time.sleep(POLL)
+
+    def stop(self, tv, showing, why, sent):
+        """Someone moved on: remove the live picture and leave their choice alone."""
+        self.tidy(tv, showing)
+        log(f"stopped after {sent} pictures: {why}")
+
+    def finish(self, tv, why, sent):
+        """Time is up: back to the picture from before, and remove the live one."""
+        before = self.state.get("before")
+        try:
+            if not before:
+                raise TVError("nothing was showing before")
+            tv.show(before["content_id"], before.get("category_id"))
+            showing = before["content_id"]
+        except TVError:
+            # Rest on the poster, and wait for another picture to be chosen before starting again.
+            tv.show(self.state["poster"])
+            showing = self.state["poster"]
+            self.state["armed"] = False
+        self.tidy(tv, showing)
+        log(f"finished after {sent} pictures: {why}")
+
+    def run(self):
+        while True:
+            try:
+                wait = self.watch()
+            except Halt as exc:
+                log(f"HALTED: {exc}")
+                set_status("halted", str(exc))
+                while True:  # until someone restarts the service
+                    time.sleep(3600)
+            except (TVError, OSError, ValueError, KeyError) as exc:
+                log(f"problem, trying again shortly: {exc!r}")
+                wait = 20
+            time.sleep(wait)
+
+
+def main():
+    if not (TV and STOPS and GTFS_URL and VEHICLES_URL and ARRIVALS_URL):
+        log("off: the bus picture needs FRAMEDRIVE_TV_ADDRESS, FRAMEDRIVE_BUS_STOPS and the three "
+            "FRAMEDRIVE_BUS_ feed addresses in /etc/framedrive.conf")
+        return 0
+    DATA.mkdir(parents=True, exist_ok=True)
+    Live().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

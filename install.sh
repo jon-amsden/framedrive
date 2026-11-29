@@ -83,7 +83,7 @@ install -d -m 755 /opt/framedrive /opt/framedrive/static
 install -m 644 "$SRC"/app/*.py /opt/framedrive/
 install -m 644 "$SRC"/app/static/* /opt/framedrive/static/
 install -m 755 "$SRC/system/framedrive-usb" "$SRC/system/framedrive-remote" /usr/local/sbin/
-install -m 755 "$SRC/system/framedrive-kiosk" /usr/local/bin/framedrive-kiosk
+install -m 755 "$SRC/system/framedrive-kiosk" "$SRC/system/framedrive-live" /usr/local/bin/
 install -m 644 "$SRC"/system/*.service "$SRC"/system/*.path /etc/systemd/system/
 
 # --- Settings ----------------------------------------------------------------
@@ -155,6 +155,32 @@ if ! grep -q '^FRAMEDRIVE_TV_ADDRESS=' /etc/framedrive.conf; then
 # example 192.168.1.50). The Pi then asks the TV what it saved rather than assuming,
 # and turns the mat off on the new photos. Empty = the Pi never contacts the TV.
 FRAMEDRIVE_TV_ADDRESS=
+EOF
+fi
+
+# --- The bus picture ----------------------------------------------------------
+if ! grep -q '^FRAMEDRIVE_BUS_STOPS=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# The bus picture: a map of the buses near you and their next arrivals, which the Pi
+# keeps up to date on the TV while it is the picture chosen in Art Mode. Needs
+# FRAMEDRIVE_TV_ADDRESS above, the three addresses of your transit agency's data, and
+# the numbers of the stops you use, separated by commas (they are printed on the stop
+# signs); the routes that call there are followed. Empty stops = off.
+# Read "The bus picture" in the README first: every update writes to the TV's own
+# storage. After changing these:  sudo systemctl restart framedrive-live
+FRAMEDRIVE_BUS_STOPS=
+# Your agency's timetable (a GTFS zip) and its live feeds (GTFS-realtime).
+FRAMEDRIVE_BUS_GTFS=
+FRAMEDRIVE_BUS_VEHICLES=
+FRAMEDRIVE_BUS_ARRIVALS=
+# Where to centre the map and mark "home": latitude,longitude. Empty = the middle of the stops.
+FRAMEDRIVE_BUS_HOME=
+# Seconds between updates (30 or more), and minutes after which it stops by itself.
+FRAMEDRIVE_BUS_EVERY=60
+FRAMEDRIVE_BUS_MINUTES=30
+# dark or light.
+FRAMEDRIVE_BUS_THEME=dark
 EOF
 fi
 
@@ -230,6 +256,9 @@ say "Starting services"
 systemctl daemon-reload
 systemctl enable --now framedrive-sync.path framedrive-power.path framedrive-web.service >/dev/null
 systemctl restart framedrive-web.service
+# The bus picture: it exits at once unless the TV's address, the feeds and some stops are set.
+systemctl enable framedrive-live.service >/dev/null
+systemctl restart --no-block framedrive-live.service
 [[ $GADGET -eq 1 ]] && systemctl enable framedrive-usb.service >/dev/null
 # Start the USB drive if it is not already up. Leave a running one alone: a
 # restart would make the TV see the drive unplug, and code updates don't need it.

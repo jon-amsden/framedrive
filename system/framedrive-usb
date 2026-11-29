@@ -31,21 +31,24 @@ ones. The TV's answers only ever inform; if it does not answer, the presses go
 out as they would without it.
 """
 
-import base64
 import errno
 import fcntl
 import json
 import os
 import shutil
-import socket
 import stat
-import struct
 import subprocess
 import sys
 import time
-import urllib.request
-import uuid
 from pathlib import Path
+
+# The TV's network service is shared with the live pictures (framedrive-live):
+# installed in /opt/framedrive, and in ../app when run from a checkout.
+for _folder in ("/opt/framedrive", str(Path(__file__).resolve().parent.parent / "app")):
+    if Path(_folder, "frametv.py").exists():
+        sys.path.insert(0, _folder)
+        break
+from frametv import MY_PHOTOS, ArtChannel, TVError, tv_power_state  # noqa: E402
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
 STATE = Path(os.environ.get("FRAMEDRIVE_USB_STATE") or "/var/lib/framedrive-usb")
@@ -70,7 +73,6 @@ LEGACY_MODULE = "g_mass_storage"  # how the drive was presented before there was
 KEYBOARD = Path("/dev/hidg0")
 AUTO_IMPORT = (os.environ.get("FRAMEDRIVE_AUTO_IMPORT") or "off").strip().lower() == "on"
 TV_ADDRESS = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
-TV_PORT = 8001  # Samsung's unencrypted port: its Art Mode channel asks for no pairing there
 
 # A plain USB keyboard (the standard "boot keyboard" report: one byte of
 # modifier keys, one unused, then up to six keys that are down).
@@ -379,140 +381,6 @@ def copy_library(photos, plan):
     for folder in [entry for entry in MOUNTPOINT.iterdir() if entry.is_dir()]:
         if not any(folder.iterdir()):
             folder.rmdir()
-
-
-class TVError(Exception):
-    """The TV's network service did not do what was asked."""
-
-
-class ArtChannel:
-    """The TV's own network service for Art Mode (Samsung's "art-app" channel):
-    a WebSocket carrying JSON requests and replies. Written against the
-    standard library so the Pi needs nothing installed for it."""
-
-    def __init__(self, host, timeout=6):
-        self.sock = socket.create_connection((host, TV_PORT), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode()
-        name = base64.b64encode(b"FrameDrive").decode()
-        self.sock.sendall((
-            f"GET /api/v2/channels/com.samsung.art-app?name={name} HTTP/1.1\r\n"
-            f"Host: {host}:{TV_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        self.buffer = b""
-        head = self._until(b"\r\n\r\n")
-        if b" 101 " not in head.split(b"\r\n", 1)[0]:
-            raise TVError("the TV refused the connection")
-        deadline = time.monotonic() + timeout
-        while self._message(deadline).get("event") != "ms.channel.ready":
-            pass
-
-    def close(self):
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-    def _until(self, marker):
-        while marker not in self.buffer:
-            self._more()
-        head, self.buffer = self.buffer.split(marker, 1)
-        return head
-
-    def _more(self):
-        chunk = self.sock.recv(65536)
-        if not chunk:
-            raise TVError("the TV closed the connection")
-        self.buffer += chunk
-
-    def _take(self, count):
-        while len(self.buffer) < count:
-            self._more()
-        taken, self.buffer = self.buffer[:count], self.buffer[count:]
-        return taken
-
-    def _frame(self, opcode, payload):
-        mask = os.urandom(4)
-        size = len(payload)
-        if size < 126:
-            head = bytes([0x80 | opcode, 0x80 | size])
-        elif size < 65536:
-            head = bytes([0x80 | opcode, 0x80 | 126]) + struct.pack(">H", size)
-        else:
-            head = bytes([0x80 | opcode, 0x80 | 127]) + struct.pack(">Q", size)
-        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
-
-    def _message(self, deadline):
-        """The next JSON message from the TV."""
-        text = b""
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TVError("the TV did not answer in time")
-            self.sock.settimeout(remaining)
-            try:
-                first, second = self._take(2)
-                size = second & 0x7F
-                if size == 126:
-                    size = struct.unpack(">H", self._take(2))[0]
-                elif size == 127:
-                    size = struct.unpack(">Q", self._take(8))[0]
-                if size > 32 * 1024 * 1024:
-                    raise TVError("the TV sent something enormous")
-                mask = self._take(4) if second & 0x80 else None
-                payload = self._take(size)
-            except socket.timeout:
-                raise TVError("the TV did not answer in time") from None
-            if mask:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            opcode = first & 0x0F
-            if opcode == 0x9:  # ping
-                self._frame(0xA, payload)
-            elif opcode == 0x8:
-                raise TVError("the TV closed the connection")
-            elif opcode in (0x0, 0x1):
-                text += payload
-                if first & 0x80:  # last piece of the message
-                    try:
-                        return json.loads(text)
-                    except ValueError:
-                        raise TVError("the TV sent something unreadable") from None
-
-    def ask(self, request, timeout=8, **fields):
-        """Send one request; return the TV's reply to it as a dict."""
-        ident = str(uuid.uuid4())
-        body = {"request": request, "id": ident, "request_id": ident, **fields}
-        self._frame(0x1, json.dumps({"method": "ms.channel.emit", "params": {
-            "event": "art_app_request", "to": "host", "data": json.dumps(body)}}).encode())
-        deadline = time.monotonic() + timeout
-        while True:
-            message = self._message(deadline)
-            if message.get("event") != "d2d_service_message":
-                continue
-            try:
-                reply = json.loads(message.get("data"))
-            except (TypeError, ValueError):
-                continue
-            if reply.get("request_id") == ident or reply.get("id") == ident:
-                if reply.get("event") == "error":
-                    raise TVError(f"the TV answered with error {reply.get('error_code')}")
-                return reply
-
-    def photos(self):
-        """Every picture the TV holds: a list of dicts."""
-        reply = self.ask("get_content_list", category="MY-C0002", timeout=15)
-        try:
-            return json.loads(reply["content_list"])
-        except (KeyError, TypeError, ValueError):
-            raise TVError("the TV's list of pictures was unreadable") from None
-
-
-def tv_power_state(host, timeout=4):
-    """"on", "standby", ... from the TV's public information page."""
-    with urllib.request.urlopen(f"http://{host}:{TV_PORT}/api/v2/", timeout=timeout) as reply:
-        return json.load(reply).get("device", {}).get("PowerState", "")
-
-
-MY_PHOTOS = "MY-C0002"  # the TV's name for its "My Photos" collection
 
 
 def tv_pictures():
