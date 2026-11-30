@@ -7,11 +7,18 @@ before it will treat the Pi as a device it can control. This program reads the
 messages cec-client receives and presses the matching key on a virtual
 keyboard, so the page sees arrows, Enter and Escape like from any keyboard.
 
+It also notes, in /run/framedrive-remote/state, whether the TV is showing the
+Pi's input and when the remote was last pressed, so the web service can put the
+TV back into Art Mode when the page has sat untouched (it has the network; this
+program has none).
+
   framedrive-remote          run (started at boot by framedrive-remote.service)
   framedrive-remote watch    print what the TV sends without pressing any keys
 """
 
 import glob
+import json
+import os
 import re
 import subprocess
 import sys
@@ -38,10 +45,21 @@ VENDOR_BUTTONS = {
 }
 USER_CONTROL_PRESSED = 0x44
 VENDOR_REMOTE_BUTTON_DOWN = 0x8A
+# Messages that say which input the TV is showing.
+ACTIVE_SOURCE = 0x82  # [address]: this device is now on screen
+ROUTING_CHANGE = 0x80  # [from][to]: the TV switched inputs
+ROUTING_INFORMATION = 0x81  # [address]
+SET_STREAM_PATH = 0x86  # [address]: the TV asks this device to show itself
+REPORT_PHYSICAL_ADDRESS = 0x84  # [address][type]: who sits on which HDMI port
+STANDBY = 0x36
 
-# cec-client prints each message it receives as ">> 04:44:00" (hex bytes:
-# who-to-whom, the opcode, then its parameters).
+STATE_FILE = "/run/framedrive-remote/state"
+
+# cec-client prints each message it receives as ">> 04:44:00" and each it sends
+# as "<< 4f:84:10:00:04" (hex bytes: who-to-whom, the opcode, then its
+# parameters).
 RECEIVED = re.compile(r">>\s+((?:[0-9a-f]{2}:)*[0-9a-f]{2})\s*$", re.IGNORECASE)
+TRAFFIC = re.compile(r"(<<|>>)\s+((?:[0-9a-f]{2}:)*[0-9a-f]{2})\s*$", re.IGNORECASE)
 
 
 def log(message):
@@ -61,6 +79,89 @@ def key_for(line):
     if message[1] == VENDOR_REMOTE_BUTTON_DOWN:
         return VENDOR_BUTTONS.get(message[2])
     return None
+
+
+class Screen:
+    """Whether the TV is showing the Pi, worked out from the CEC traffic, and
+    when the remote was last pressed. Written to STATE_FILE on every change.
+
+    "Showing" starts out false: the Pi does not claim the screen when it boots
+    (hdmi_ignore_cec_init), so a fresh start is not a reason to leave Art Mode.
+    It becomes true on a remote press (the TV sends its remote's buttons only
+    to the input on screen) or when the TV switches to the Pi's port, and false
+    when the TV switches anywhere else or goes to standby.
+    """
+
+    def __init__(self):
+        self.address = None  # the Pi's HDMI address, as two bytes, once it announces it
+        self.showing = False
+        self.since = time.time()  # when "showing" last changed
+        self.pressed = 0.0
+        self.save()
+
+    def _set(self, showing, why):
+        if showing != self.showing:
+            self.showing = showing
+            self.since = time.time()
+            log(f"TV {'is showing' if showing else 'is not showing'} the Pi ({why})")
+
+    def heard(self, line):
+        match = TRAFFIC.search(line)
+        if not match:
+            return
+        sent = match[1] == "<<"
+        message = [int(byte, 16) for byte in match[2].split(":")]
+        if len(message) < 2:
+            return
+        before = (self.showing, self.pressed)
+        opcode, params = message[1], message[2:]
+        sender = message[0] >> 4
+        if sent:
+            if opcode == REPORT_PHYSICAL_ADDRESS and len(params) >= 2:
+                self.address = tuple(params[:2])
+            elif opcode == ACTIVE_SOURCE:
+                self._set(True, "the Pi took the screen")
+        elif opcode in (USER_CONTROL_PRESSED, VENDOR_REMOTE_BUTTON_DOWN):
+            self.pressed = time.time()
+            self._set(True, "remote pressed")
+        elif opcode == STANDBY and sender == 0:
+            self._set(False, "TV went to standby")
+        elif opcode in (ACTIVE_SOURCE, ROUTING_INFORMATION, SET_STREAM_PATH) and len(params) >= 2:
+            self._to(tuple(params[:2]), f"{opcode:02x} from device {sender:x}")
+        elif opcode == ROUTING_CHANGE and len(params) >= 4:
+            self._to(tuple(params[2:4]), "routing change")
+        if (self.showing, self.pressed) != before:
+            self.save()
+
+    def _to(self, address, why):
+        """The TV moved to the input at this address."""
+        if self.address is None:
+            return  # can't tell whether that is the Pi
+        self._set(address == self.address, why + " to " + "%x.%x.%x.%x" % (
+            address[0] >> 4, address[0] & 15, address[1] >> 4, address[1] & 15))
+
+    def lost(self):
+        """No CEC link (cable out, cec-client restarting): the Pi is not on screen."""
+        if self.showing:
+            self._set(False, "no CEC link")
+            self.save()
+
+    def save(self):
+        try:
+            tmp = STATE_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"showing": self.showing, "since": self.since, "pressed": self.pressed}, f)
+            os.replace(tmp, STATE_FILE)
+        except OSError:
+            pass  # run by hand without the service's folder: no-one is reading it
+
+
+class NoScreen:
+    def heard(self, line):
+        pass
+
+    def lost(self):
+        pass
 
 
 def connected_adapter():
@@ -122,7 +223,7 @@ class Printer:
         print(f"  -> {name}", flush=True)
 
 
-def listen(adapter, keyboard, echo):
+def listen(adapter, keyboard, screen, echo):
     """Run cec-client on one adapter until it stops."""
     # -t p: announce the Pi as a playback device, like a Blu-ray player.
     # -d 8: print the messages themselves and nothing else.
@@ -135,6 +236,7 @@ def listen(adapter, keyboard, echo):
         for line in client.stdout:
             if echo:
                 print(line.rstrip(), flush=True)
+            screen.heard(line)
             name = key_for(line)
             if name:
                 keyboard.press(name)
@@ -150,6 +252,7 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     keyboard = Printer() if watch else Keyboard()
+    screen = NoScreen() if watch else Screen()
     waiting = False
     while True:
         adapter = connected_adapter()
@@ -160,7 +263,8 @@ def main():
         else:
             waiting = False
             log(f"listening for the TV remote on {adapter}")
-            code = listen(adapter, keyboard, watch)
+            code = listen(adapter, keyboard, screen, watch)
+            screen.lost()
             log(f"cec-client stopped ({code}); starting it again shortly")
         time.sleep(RETRY_SECONDS)
 

@@ -14,6 +14,9 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateNetwork=true
+# /run/framedrive-remote/state: whether the TV shows the Pi, and the last press.
+RuntimeDirectory=framedrive-remote
+RuntimeDirectoryMode=0755
 
 [Install]
 WantedBy=multi-user.target

@@ -12,6 +12,11 @@ TV is off, the changes wait until it is on.
 Nothing is ever loaded unless the TV numbers the new picture above every
 picture it already holds: a TV has been seen to hand a new picture the number
 of an existing one, which was then gone. If that happens here, loading stops.
+
+It also puts the TV back into Art Mode when it has shown the Pi's page for
+FRAMEDRIVE_IDLE_MINUTES (5) with no press of the remote. framedrive-remote,
+which hears the remote and the TV's input changes, keeps the facts for that in
+REMOTE_STATE.
 """
 
 import json
@@ -32,6 +37,17 @@ EARLIER_LIST = DATA / "earlier-on-tv.list"  # written once by the installer: pho
 HIGHEST_NUMBER = 9900  # stop before the TV's four-digit picture numbers run out: what happens there is unknown
 LOOK_EVERY = 20  # seconds between looks at whether the TV is on
 LIST_FRESH = 20  # seconds the TV's list of pictures is reused
+REMOTE_STATE = Path("/run/framedrive-remote/state")
+
+
+def _minutes(value, default):
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+IDLE_MINUTES = _minutes(os.environ.get("FRAMEDRIVE_IDLE_MINUTES"), 5.0)  # 0: never
 
 
 def number(content_id):
@@ -91,6 +107,8 @@ class TV:
         self._read()
         if ADDRESS:
             threading.Thread(target=self._work, daemon=True, name="tv").start()
+            if IDLE_MINUTES:
+                threading.Thread(target=self._idle, daemon=True, name="tv-idle").start()
 
     def kick(self):
         """The library changed: look at the TV now rather than later."""
@@ -301,6 +319,35 @@ class TV:
                     self.busy = ""
             self.wake.wait(timeout=LOOK_EVERY)
             self.wake.clear()
+
+
+    def _idle(self):
+        """Back to Art Mode after IDLE_MINUTES of the Pi's page on screen untouched."""
+        done = 0.0  # the moment of the last switch: nothing before it counts again
+        while True:
+            time.sleep(LOOK_EVERY)
+            try:
+                remote = json.loads(REMOTE_STATE.read_text())
+                showing = remote["showing"] is True
+                touched = max(float(remote["since"]), float(remote["pressed"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # no remote service (no screen on HDMI): nothing to time
+            if not showing or touched <= done or time.time() - touched < IDLE_MINUTES * 60:
+                continue
+            try:
+                if tv_power_state(ADDRESS) != "on":
+                    continue
+                with self.talking, self._channel() as tv:
+                    if tv.art_mode():
+                        done = time.time()  # someone already went there
+                        continue
+                    tv.to_art_mode()
+                done = time.time()
+                with self.lock:
+                    self.art_mode = True
+                print(f"tv: page untouched for {IDLE_MINUTES:g} min; switched the TV to Art Mode", flush=True)
+            except (TVError, OSError, ValueError) as exc:
+                print(f"tv: could not switch to Art Mode: {exc!r}", flush=True)
 
 
 class _Halt(Exception):

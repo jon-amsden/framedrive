@@ -141,6 +141,15 @@ FRAMEDRIVE_TV_ADDRESS=
 EOF
 fi
 
+if ! grep -q '^FRAMEDRIVE_IDLE_MINUTES=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# When the Pi's page has been on the TV this many minutes with no press of the
+# remote, the TV goes back to Art Mode (needs FRAMEDRIVE_TV_ADDRESS). 0 = never.
+FRAMEDRIVE_IDLE_MINUTES=5
+EOF
+fi
+
 if ! grep -q '^FRAMEDRIVE_BUS_STOPS=' /etc/framedrive.conf; then
   cat >>/etc/framedrive.conf <<EOF
 

@@ -148,6 +148,10 @@ class ArtChannel:
         """True while the TV is showing Art Mode."""
         return self.ask("get_artmode_status").get("value") == "on"
 
+    def to_art_mode(self):
+        """Switch the TV into Art Mode, whatever input it is showing."""
+        self.ask("set_artmode_status", value="on")
+
     def current(self):
         """The picture Art Mode has selected: a dict with content_id and category_id."""
         return self.ask("get_current_artwork")

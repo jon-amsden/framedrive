@@ -78,6 +78,13 @@ The HDMI picture is ordinary TV, not Art Mode: Buses and Weather are screens
 to switch to and look at. Art Mode pictures are what **My photos** and
 **Explore** are for.
 
+Leave the page on screen for 5 minutes without pressing the remote and the
+Pi puts the TV back into Art Mode (over the network, so it needs
+`FRAMEDRIVE_TV_ADDRESS`; `FRAMEDRIVE_IDLE_MINUTES` changes the wait, `0` turns
+it off). The Pi knows its page is on screen from the remote's presses and
+from the TV's input changes over HDMI-CEC. If it can't tell, it leaves the TV
+alone.
+
 It needs a Pi with about 1 GB of memory (a Pi 4 or 5; not a Pi Zero), about
 1 GB of space on the SD card for the browser (use a 16 GB card or larger), and
 on a Pi 4 or 5 a micro-HDMI cable. Without it (`FRAMEDRIVE_SCREEN=off`, or on
@@ -411,6 +418,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_PASSWORD` | Optional password for the web page; any username. Sent unencrypted over your network. Not asked for on the TV screen. |
 | `FRAMEDRIVE_SCREEN` | `on` or `off`: show the page on the TV screen over HDMI. Run `sudo ./install.sh` again after changing it. |
 | `FRAMEDRIVE_TV_ADDRESS` | The TV's address on your network, for [Art Mode pictures](#pictures-for-art-mode). Empty: the Pi never contacts the TV. |
+| `FRAMEDRIVE_IDLE_MINUTES` | Minutes the Pi's page may sit on screen untouched before the TV goes back to Art Mode, 5 by default. `0`: never. |
 | `FRAMEDRIVE_BUS_STOPS`, `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Your stops and your transit agency's data, for [Buses](#buses). Empty stops: off. |
 | `FRAMEDRIVE_BUS_HOME`, `FRAMEDRIVE_BUS_WIDTH_KM`, `FRAMEDRIVE_BUS_THEME`, `FRAMEDRIVE_BUS_STREETS` | Optional: where the bus map is centred, how many kilometres wide it is (8), `dark` or `light`, and `off` for no streets. |
 | `FRAMEDRIVE_WEATHER_PLACE`, `FRAMEDRIVE_WEATHER_NAME` | Your town's `latitude,longitude` and its name, for [Weather](#weather). Empty: off. |
