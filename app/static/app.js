@@ -1343,11 +1343,13 @@ function timeLabel(seconds, hours) {
   return hours > 24 ? `${when.toLocaleDateString("en", { weekday: "short" })} ${clock}` : clock;
 }
 
-// One line over time. `chart` = { times, values, from, to, low, high, unit, every, limit, limitLabel }
+// One line over time. `chart` = { times, values, from, to, low, high, unit, every, limit, limitLabel,
+// second }; `second` = { values, label } adds a quieter dashed line on the same scale.
 function drawChart(box, chart) {
   const width = Math.max(320, box.clientWidth);
   const height = Math.max(180, Math.round(Math.min(width * 0.26, window.innerHeight * 0.26)));
-  const pad = { left: chart.unit.length > 2 ? 78 : 56, right: chart.unit.length > 2 ? 96 : 76, top: 14, bottom: 30 };
+  const pad = { left: chart.unit.length > 2 ? 78 : 56,
+    right: (chart.unit.length > 2 ? 96 : 76) + (chart.second ? 44 : 0), top: 14, bottom: 30 };
   const x = (t) => pad.left + ((t - chart.from) / (chart.to - chart.from)) * (width - pad.left - pad.right);
   const y = (v) => pad.top + (1 - (v - chart.low) / (chart.high - chart.low)) * (height - pad.top - pad.bottom);
   const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height, role: "img" });
@@ -1371,28 +1373,46 @@ function drawChart(box, chart) {
     root.append(svg("text", { class: "tick", x: pad.left + 8, y: y(chart.limit) - 7 }, chart.limitLabel));
   }
 
-  // The line, broken where there are no readings (the Pi was off).
-  let path = "";
-  let last = null;
-  let pen = false;
-  chart.times.forEach((t, i) => {
-    const value = chart.values[i];
-    if (value === null || value === undefined) { pen = false; return; }
-    if (last !== null && t - last > chart.every * 3) pen = false;
-    path += `${pen ? "L" : "M"}${x(t).toFixed(1)} ${y(Math.min(Math.max(value, chart.low), chart.high)).toFixed(1)}`;
-    pen = true;
-    last = t;
-  });
-  if (path) root.append(svg("path", { class: "line", d: path }));
-  let end = -1;
-  for (let i = chart.values.length - 1; i >= 0 && end < 0; i -= 1) {
-    if (chart.values[i] !== null && chart.values[i] !== undefined) end = i;
+  // Each line is broken where there are no readings (the Pi was off).
+  const clampY = (v) => y(Math.min(Math.max(v, chart.low), chart.high));
+  const lastIndex = (values) => {
+    for (let i = values.length - 1; i >= 0; i -= 1) if (values[i] !== null && values[i] !== undefined) return i;
+    return -1;
+  };
+  const trace = (values, cls) => {
+    let path = "";
+    let last = null;
+    let pen = false;
+    chart.times.forEach((t, i) => {
+      const value = values[i];
+      if (value === null || value === undefined) { pen = false; return; }
+      if (last !== null && t - last > chart.every * 3) pen = false;
+      path += `${pen ? "L" : "M"}${x(t).toFixed(1)} ${clampY(value).toFixed(1)}`;
+      pen = true;
+      last = t;
+    });
+    if (path) root.append(svg("path", { class: cls, d: path }));
+  };
+  const second = chart.second;
+  if (second) trace(second.values, "line second");
+  trace(chart.values, "line");
+  const end = lastIndex(chart.values);
+  const mainY = end >= 0 ? clampY(chart.values[end]) : null;
+  if (second) {
+    const tail = lastIndex(second.values);
+    if (tail >= 0) {
+      const sx = x(chart.times[tail]);
+      let sy = clampY(second.values[tail]);
+      // Keep its label clear of the main line's label.
+      if (mainY !== null && Math.abs(sy - mainY) < 20) sy = sy > mainY ? mainY + 20 : mainY - 20;
+      root.append(svg("text", { class: "value second", x: sx + 12, y: sy + 6 },
+        `${Math.round(second.values[tail])}${chart.unit} ${second.label}`));
+    }
   }
   if (end >= 0) {
     const ex = x(chart.times[end]);
-    const ey = y(Math.min(Math.max(chart.values[end], chart.low), chart.high));
-    root.append(svg("circle", { class: "dot", cx: ex, cy: ey, r: 5 }));
-    root.append(svg("text", { class: "value", x: ex + 12, y: ey + 6 }, `${Math.round(chart.values[end])}${chart.unit}`));
+    root.append(svg("circle", { class: "dot", cx: ex, cy: mainY, r: 5 }));
+    root.append(svg("text", { class: "value", x: ex + 12, y: mainY + 6 }, `${Math.round(chart.values[end])}${chart.unit}`));
   }
 
   // With a pointer: a hairline that follows it, and the reading there.
@@ -1402,12 +1422,13 @@ function drawChart(box, chart) {
   const tip = document.createElement("div");
   tip.className = "chart-tip";
   tip.hidden = true;
-  const readable = chart.times.map((t, i) => [t, chart.values[i]]).filter(([, v]) => v !== null && v !== undefined);
+  const readable = chart.times.map((t, i) => [t, chart.values[i], second ? second.values[i] : null])
+    .filter(([, v]) => v !== null && v !== undefined);
   root.addEventListener("pointermove", (event) => {
     if (!readable.length) return;
     const bounds = root.getBoundingClientRect();
     const at = chart.from + ((event.clientX - bounds.left - pad.left) / (width - pad.left - pad.right)) * (chart.to - chart.from);
-    const [t, value] = readable.reduce((best, point) => (Math.abs(point[0] - at) < Math.abs(best[0] - at) ? point : best));
+    const [t, value, other] = readable.reduce((best, point) => (Math.abs(point[0] - at) < Math.abs(best[0] - at) ? point : best));
     hair.setAttribute("x1", x(t));
     hair.setAttribute("x2", x(t));
     hair.setAttribute("visibility", "visible");
@@ -1416,7 +1437,8 @@ function drawChart(box, chart) {
     spot.setAttribute("visibility", "visible");
     const strong = document.createElement("b");
     strong.textContent = `${value.toFixed(1)}${chart.unit}`;
-    tip.replaceChildren(strong, ` ${timeLabel(t, piHours)}`);
+    const extra = second && other !== null && other !== undefined ? ` · ${other.toFixed(0)}${chart.unit} ${second.label}` : "";
+    tip.replaceChildren(strong, `${extra} ${timeLabel(t, piHours)}`);
     tip.hidden = false;
     tip.style.left = `${Math.min(x(t) + 12, width - 170)}px`;
     tip.style.top = `${pad.top}px`;
@@ -1478,6 +1500,18 @@ function signalBars(lit) {
   return bars;
 }
 
+// "532 of 905 MB in use · swap 220 MB · page server 250 MB", as far as the Pi says.
+function memoryDetail(r) {
+  const parts = [];
+  const m = r.memory_mb;
+  if (m) {
+    parts.push(`${m.used} of ${m.total} MB in use`);
+    if (m.swap_total) parts.push(`swap ${m.swap_used} MB`);
+  }
+  if (r.server_mb !== null && r.server_mb !== undefined) parts.push(`page server ${r.server_mb} MB`);
+  return parts.join(" · ");
+}
+
 function paintPi() {
   const r = piReport;
   const now = r.now || {};
@@ -1489,8 +1523,7 @@ function paintPi() {
       : tile("Temperature", "—", "this computer reports none"),
     tile("Processor", has(now.busy) ? `${now.busy.toFixed(0)}%` : "—",
       `busy, across ${r.processors} cores${has(now.clock) ? ` · ${(now.clock / 1000).toFixed(1)} GHz` : ""}`),
-    tile("Memory", has(now.memory) ? `${now.memory.toFixed(0)}%` : "—",
-      r.memory_mb ? `${r.memory_mb.used} of ${r.memory_mb.total} MB in use` : ""),
+    tile("Memory", has(now.memory) ? `${now.memory.toFixed(0)}%` : "—", memoryDetail(r)),
   ];
   if (flags && flags.throttled) {
     const heat = flags.throttled.now || flags.warm.now ? ["Slowed down now", "too warm", "bad"]
@@ -1533,6 +1566,17 @@ function paintPi() {
   } else {
     $("pi-busy").replaceChildren();
     $("pi-busy-note").textContent = "No readings in this time yet.";
+  }
+  if (r.memory.some(has)) {
+    const swap = r.swap || [];
+    drawChart($("pi-memory"), { ...frame, values: r.memory, unit: "%", low: 0, high: 100,
+      second: swap.some(has) ? { values: swap, label: "swap" } : undefined });
+    const notes = [range(r.summary.memory, "%")];
+    if (r.summary.swap) notes.push(`Swap, dashed: highest ${r.summary.swap.high}%.`);
+    $("pi-memory-note").textContent = notes.join(" ");
+  } else {
+    $("pi-memory").replaceChildren();
+    $("pi-memory-note").textContent = "No readings in this time yet.";
   }
   const signals = (r.signal || []).filter(has);
   if (signals.length) {
