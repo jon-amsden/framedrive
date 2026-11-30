@@ -8,6 +8,9 @@ Group=framedrive
 EnvironmentFile=/etc/framedrive.conf
 # /tmp is RAM-backed on current Raspberry Pi OS; keep upload spooling on the SD card.
 Environment=TMPDIR=/var/lib/framedrive/tmp
+# Each request runs on its own thread, and glibc gives threads their own 64 MB malloc arenas
+# that it never hands back: unchecked, the server grew to 700 MB of swap in 45 minutes.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/usr/bin/python3 /opt/framedrive/framedrive_web.py
 Restart=on-failure
 RestartSec=3
