@@ -7,6 +7,13 @@ library is deleted from the TV, one cropped again is replaced. It can also
 list everything in the TV's My Photos, show a picture, and delete any of them.
 Photos an older, USB version put on the TV are found there by their previews.
 
+FRAMEDRIVE_TV_WHITE (for example 217,192,160) is the colour pure white is sent
+to the TV as: every colour is scaled by it on the way, so pictures are dimmer
+and warmer on the TV than in the library, which is left as it is. A TV's white
+is bluer than paper under warm room light and looks lit from behind; this makes
+it read as a print. Each picture on the TV remembers the white it was sent
+with, and changing the setting sends them all again.
+
 A worker thread does the talking, so the page never waits on the TV. If the
 TV is off, the changes wait until it is on.
 
@@ -53,6 +60,17 @@ def _minutes(value, default):
     except (TypeError, ValueError):
         return default
 
+
+def _white(value):
+    """FRAMEDRIVE_TV_WHITE as three numbers 0-255, or None for unchanged."""
+    parts = re.findall(r"\d+", value or "")
+    if len(parts) != 3 or all(int(p) >= 255 for p in parts):
+        return None
+    return tuple(min(255, int(p)) for p in parts)
+
+
+WHITE = _white(os.environ.get("FRAMEDRIVE_TV_WHITE"))
+LOOK = ",".join(map(str, WHITE)) if WHITE else ""  # remembered with each picture sent
 
 IDLE_MINUTES = _minutes(os.environ.get("FRAMEDRIVE_IDLE_MINUTES"), 5.0)  # 0: never
 
@@ -243,9 +261,11 @@ class TV:
             # A photo deleted here that the older version put on the TV cannot be found there: forget it.
             for name in [n for n in earlier if n not in photos]:
                 del earlier[name]
-            remove = {name: v["id"] for name, v in on_tv.items() if photos.get(name) != v["size"]}
+            remove = {name: v["id"] for name, v in on_tv.items()
+                      if photos.get(name) != v["size"] or v.get("look", "") != LOOK}
             add = [name for name, size in photos.items()
-                   if earlier.get(name) != size and (name not in on_tv or on_tv[name]["size"] != size)]
+                   if earlier.get(name) != size and (name not in on_tv or on_tv[name]["size"] != size
+                                                     or on_tv[name].get("look", "") != LOOK)]
             self.waiting = len(add) + len(remove)
         return photos, add, remove
 
@@ -293,7 +313,8 @@ class TV:
             if top >= HIGHEST_NUMBER:
                 raise _Halt(f"The TV's picture numbers are nearly used up (at {top}), so nothing more is sent")
             try:
-                data = (PHOTOS / name).read_bytes()
+                original = (PHOTOS / name).read_bytes()
+                data = _for_tv(original)
             except OSError:
                 continue  # deleted in the meantime
             with self.talking, self._channel() as tv:
@@ -303,7 +324,7 @@ class TV:
                             "have replaced one of your pictures, so nothing more is sent. Restart to try again.")
             with self.lock:
                 self.state["top"] = number(new)
-                self.state["on_tv"][name] = {"id": new, "size": len(data)}
+                self.state["on_tv"][name] = {"id": new, "size": len(original), "look": LOOK}
                 self._save()
                 self.waiting = max(0, self.waiting - 1)
                 self.listed = (0.0, [])
@@ -432,6 +453,24 @@ class TV:
         if not kept or kept[0] != size:
             kept = self.prints[name] = (size, _fingerprint(PHOTOS / name))
         return kept[1]
+
+
+def _for_tv(data):
+    """A library photo's bytes as they go to the TV: scaled by WHITE."""
+    if not WHITE:
+        return data
+    import io
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            keep = {k: image.info[k] for k in ("icc_profile", "exif") if image.info.get(k)}
+            rgb = image.convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise OSError(f"could not read the photo: {exc}") from None
+    table = [round(i * w / 255) for w in WHITE for i in range(256)]
+    out = io.BytesIO()
+    rgb.point(table).save(out, "JPEG", quality=95, **keep)
+    return out.getvalue()
 
 
 def _fingerprint(path):

@@ -100,6 +100,14 @@ fixed address in your router). From then on the Pi keeps the TV in step with
 - A picture you delete is removed from the TV. One you crop again is replaced.
 - If the TV is off, the changes wait until it is on.
 - **Show on the TV** makes Art Mode choose a picture.
+- `FRAMEDRIVE_TV_WHITE` tones pictures down for the TV, for example
+  `217,192,160`: pure white is sent as that colour and every other colour is
+  scaled with it, so the TV's copy is dimmer and warmer than your original
+  (which stays as it is). A TV's white is far bluer than paper under warm
+  lamps, which is much of why white areas seem to glow. Changing it sends
+  every picture again. On one 2024 Frame, `217,192,160` with the TV's Art
+  Mode brightness at 2 and colour tone at its warmest (+5) looked most like
+  a print in the evening; tune it by eye, as it depends on your room's light.
 - Under your own pictures, **Only on the TV** lists what the TV holds from
   elsewhere, such as a phone or a USB stick, with previews, and can show or
   remove any of them. The picture Art Mode has chosen is marked.

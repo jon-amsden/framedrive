@@ -141,6 +141,17 @@ FRAMEDRIVE_TV_ADDRESS=
 EOF
 fi
 
+if ! grep -q '^FRAMEDRIVE_TV_WHITE=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# The colour pure white is sent to the TV as, R,G,B (for example 217,192,160:
+# dimmer and warmer). A TV's white is bluer than paper under warm lamps and
+# glows; this makes pictures read as prints. The library is not changed.
+# Changing it sends every picture again. Empty = pictures go as they are.
+FRAMEDRIVE_TV_WHITE=
+EOF
+fi
+
 if ! grep -q '^FRAMEDRIVE_IDLE_MINUTES=' /etc/framedrive.conf; then
   cat >>/etc/framedrive.conf <<EOF
 
