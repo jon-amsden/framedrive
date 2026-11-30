@@ -381,7 +381,7 @@ document.addEventListener("visibilitychange", () => {
 // Tabs
 // ---------------------------------------------------------------------------
 
-const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "sky", "places", "pi", "settings"];
+const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "planes", "sky", "places", "pi", "settings"];
 
 function showView(name) {
   currentView = name;
@@ -398,6 +398,7 @@ function showView(name) {
   showWeather(name === "weather");
   showPi(name === "pi");
   showTraffic(name === "traffic");
+  showPlanes(name === "planes");
   showSky(name === "sky");
   showPlaces(name === "places");
 }
@@ -883,6 +884,50 @@ for (const button of $("traffic-zoom").querySelectorAll("button")) {
     remember("traffic-view", trafficView);
     showTraffic(true);
   });
+}
+
+// ---------------------------------------------------------------------------
+// Planes: the aircraft around home, on our own map, fetched again while showing
+// ---------------------------------------------------------------------------
+
+const PLANES_EVERY = 12000;
+let planesTimer = null;
+
+async function loadPlanes() {
+  clearTimeout(planesTimer);
+  if (currentView !== "planes") return;
+  const message = $("planes-message");
+  const map = $("planes-map");
+  try {
+    const reply = await fetch(`/planes.jpg?t=${Date.now()}${mapShape(map)}`);
+    if (!reply.ok) {
+      const problem = await reply.json().catch(() => ({}));
+      throw new Error(problem.error || "The planes map could not be drawn.");
+    }
+    const picture = URL.createObjectURL(await reply.blob());
+    const old = map.src;
+    map.src = picture;
+    if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    map.hidden = false;
+    message.hidden = true;
+    fitMap(map);
+  } catch (error) {
+    if (map.hidden) {
+      message.textContent = error.message === "Failed to fetch" ? "Can't reach the Pi." : error.message;
+      message.hidden = false;
+    }
+  }
+  if (currentView === "planes") planesTimer = setTimeout(loadPlanes, PLANES_EVERY);
+}
+
+function showPlanes(on) {
+  clearTimeout(planesTimer);
+  if (!on) return;
+  if ($("planes-map").hidden) {
+    $("planes-message").textContent = "Drawing the map…";
+    $("planes-message").hidden = false;
+  }
+  loadPlanes();
 }
 
 // ---------------------------------------------------------------------------

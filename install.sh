@@ -182,6 +182,15 @@ if ! grep -q '^FRAMEDRIVE_TOMTOM_KEY=' /etc/framedrive.conf; then
 FRAMEDRIVE_TOMTOM_KEY=
 EOF
 fi
+if ! grep -q '^FRAMEDRIVE_PLANES=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# The Planes screen, around the weather place. Empty = the free public feeds
+# (adsb.lol, adsb.fi); "off" = no Planes screen; or the address of your own
+# receiver's aircraft.json, e.g. http://localhost/tar1090/data/aircraft.json
+FRAMEDRIVE_PLANES=
+EOF
+fi
 if ! grep -q '^FRAMEDRIVE_CLOSURES=' /etc/framedrive.conf; then
   cat >>/etc/framedrive.conf <<EOF
 

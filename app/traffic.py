@@ -169,7 +169,7 @@ class Traffic:
                 pass
         return self.home
 
-    def _lakes(self):
+    def lakes(self):
         """Outlines of the big lakes, for the widest map (Natural Earth, public domain; kept by the radar)."""
         kept = DATA.parent / "radar" / "ne_10m_lakes.geojson"
         try:
@@ -204,7 +204,7 @@ class Traffic:
         credit = "  ·  ".join(part for part in (closures.CREDIT if closures.ENABLED else "", CREDIT_TRAFFIC if KEY else "",
                                                 CREDIT_ROADS if streets else "") if part)
         mark = (PLACE[0], PLACE[1], NAME) if view == "region" else None  # on the widest map, say where the city is
-        base = transit.plain_map(frame, streets, credit, widths, mark, self._lakes() if view == "region" else ())
+        base = transit.plain_map(frame, streets, credit, widths, mark, self.lakes() if view == "region" else ())
         if streets:
             self.bases[(view, size)] = (frame, base, name, crop)
         return frame, base, name, crop

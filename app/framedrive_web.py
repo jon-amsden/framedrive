@@ -39,6 +39,7 @@ import buses
 import ecobee
 import health
 import places
+import planes
 import radar
 import sky
 import sources
@@ -487,6 +488,7 @@ def state():
         weather=weather.ENABLED,
         thermostat=ecobee.ENABLED,
         traffic=traffic.TRAFFIC.state(),
+        planes=planes.PLANES.state(),
         alerts=[{"name": a["name"], "colour": a["colour"]} for a in weather.alerts()],
         heic=HEIC,
         display={"width": DISPLAY_W, "height": DISPLAY_H},
@@ -731,6 +733,16 @@ def traffic_map():
         picture = traffic.TRAFFIC.picture(request.args.get("view", "city"),
                                           transit.screen_size(request.args.get("w"), request.args.get("h")) or traffic.SIZE)
     except traffic.TrafficError as exc:
+        return jsonify(error=str(exc)), 503
+    return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/planes.jpg")
+def planes_map():
+    """The planes around home, as they are now."""
+    try:
+        picture = planes.PLANES.picture(transit.screen_size(request.args.get("w"), request.args.get("h")) or planes.SIZE)
+    except planes.PlaneError as exc:
         return jsonify(error=str(exc)), 503
     return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 

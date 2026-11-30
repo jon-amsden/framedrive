@@ -20,6 +20,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 | **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
+| **Planes** | The aircraft in the sky around home on a map, the ones coming this way listed nearest first, with airline, aircraft, route and altitude |
 | **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
 | **Pi** | The Pi's own temperature, load, memory and Wi-Fi signal, now and as graphs |
 
@@ -241,6 +242,32 @@ The layers are read by these field names: `STREET_NAME`, `STREET_FROM`,
 `STREET_TO`, `DATE_FROM`, `DATE_TO`, `STATUS`, `CLOSURE_TYPE` and `REASON`. A
 layer that names its fields differently will show nothing.
 
+## Planes
+
+Every aircraft in the sky around home, on the same map look as the others: main
+roads, runways, airport codes, and a plane drawn pointing the way it is flying,
+with its callsign, height and a trail of where it has been since you started
+looking. A list names the nearest few: first the ones coming this way (flying
+within 45° of straight at home), then the ones moving away, each with its
+distance, height, whether it is climbing or descending, and, when known, the
+airline, the aircraft and where it is flying from and to. It redraws every 12
+seconds while you are looking at it.
+
+Positions are the planes' own ADS-B broadcasts, picked up by volunteers'
+receivers and served free, with no account, by [adsb.lol](https://adsb.lol)
+(and [adsb.fi](https://adsb.fi) if that does not answer). Only the weather
+place, rounded to a tenth of a degree (about ten kilometres), is sent. The
+airline, aircraft and route come from [adsbdb](https://www.adsbdb.com), asked
+by the plane's own code and callsign, and kept. A route is on file for a
+callsign, not measured, so it is left off when the plane is nowhere near
+the line between the two airports. A plane that does not broadcast ADS-B (some
+military and older light aircraft) is missing.
+
+`FRAMEDRIVE_PLANES` can point at a receiver of your own instead: a USB radio
+dongle and an antenna on the Pi running `readsb`, which serves the same data at
+an address like `http://localhost/tar1090/data/aircraft.json`. Then nothing
+about the planes comes from outside the house. `off` removes the screen.
+
 ## Sky
 
 What can be seen from home, judged for a city sky where only the brightest
@@ -454,6 +481,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_PLACES_SEARCH` | Optional: the search address a place's name is added to, `https://www.google.com/search?q=` by default. |
 | `FRAMEDRIVE_SMITHSONIAN_KEY` | Optional free api.data.gov key for the Smithsonian in [Explore](#explore-finding-pictures-online). Empty: a shared demo key, a few searches an hour. |
 | `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
+| `FRAMEDRIVE_PLANES`, `FRAMEDRIVE_PLANES_WIDTH_KM` | Where [Planes](#planes) come from: empty for the free public feeds, `off`, or another feed's address (with `{lat}`, `{lon}` and `{nm}` in it, or your own receiver's `aircraft.json`); and how many kilometres wide the map is (90). |
 | `FRAMEDRIVE_CLOSURES`, `FRAMEDRIVE_CLOSURES_CREDIT` | The addresses of your city's [road closure](#road-closures) layers, separated by spaces, and the credit to print for them. Empty: no closures on the maps. |
 
 ## How it is put together
@@ -469,6 +497,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `ecobee.py` | | Read the thermostat over HomeKit, count today's heating and cooling |
 | `health.py` | | Read the Pi's own sensors and Wi-Fi signal and keep their history in `health.csv` |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
+| `planes.py` | | Fetch the planes around home and who they are, draw their map |
 | `sky.py` | | Work out what is up and the space station's passes, from the weather's place |
 | `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
 | `framedrive-netwatch.service` → `framedrive-netwatch` | root | Brings the Pi back onto the network when it drops off (see [Staying on the network](#staying-on-the-network)) |

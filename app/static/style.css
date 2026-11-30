@@ -497,12 +497,12 @@ html[data-tv] .viewer-info h2, html[data-tv] #viewer-meta { white-space: nowrap;
 
 /* On the TV each of these fills the space under the header exactly, with the
    same edge on all four sides: nothing to scroll, nothing cut off. */
-html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="sky"], [data-view="weather"]) {
+html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="planes"], [data-view="sky"], [data-view="weather"]) {
   display: flex;
   flex-direction: column;
   height: 100vh;
 }
-html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="sky"], [data-view="weather"]) > main:not([hidden]) {
+html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="planes"], [data-view="sky"], [data-view="weather"]) > main:not([hidden]) {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -513,7 +513,7 @@ html[data-tv] .map-box { flex: 1; min-height: 0; }
 html[data-tv] .map-box .bus-map { width: 100%; height: 100%; }
 .map-box .empty { margin: 3rem 0; }
 body[data-view="buses"] #banner, body[data-view="weather"] #banner,
-body[data-view="traffic"] #banner, body[data-view="sky"] #banner, body[data-view="pi"] #banner, body[data-view="places"] #banner { display: none; }
+body[data-view="traffic"] #banner, body[data-view="planes"] #banner, body[data-view="sky"] #banner, body[data-view="pi"] #banner, body[data-view="places"] #banner { display: none; }
 .bus-map {
   display: block;
   width: 100%;
