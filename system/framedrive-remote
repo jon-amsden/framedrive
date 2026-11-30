@@ -118,6 +118,9 @@ class Screen:
         sender = message[0] >> 4
         if sent:
             if opcode == REPORT_PHYSICAL_ADDRESS and len(params) >= 2:
+                if self.address != tuple(params[:2]):
+                    log("the Pi is at HDMI address %x.%x.%x.%x" % (
+                        params[0] >> 4, params[0] & 15, params[1] >> 4, params[1] & 15))
                 self.address = tuple(params[:2])
             elif opcode == ACTIVE_SOURCE:
                 self._set(True, "the Pi took the screen")
