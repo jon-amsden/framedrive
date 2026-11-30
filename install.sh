@@ -270,6 +270,13 @@ if [[ "$SCREEN" == on ]]; then
     printf '\n# FrameDrive: do not make the TV switch to the Pi every time the Pi starts\n[all]\nhdmi_ignore_cec_init=1\n' >>"$BOOT_CONFIG"
     echo "Set hdmi_ignore_cec_init=1 in $BOOT_CONFIG (takes effect the next time the Pi starts)"
   fi
+  # The graphics driver reserves 512 MB by default; on a 1 GB Pi that starved
+  # everything else until the kernel killed the browser. 256 MB is plenty for
+  # one 1080p page.
+  if [[ -f $BOOT_CONFIG ]] && grep -Eq '^dtoverlay=vc4-kms-v3d[[:space:]]*$' "$BOOT_CONFIG"; then
+    sed -i -E 's/^dtoverlay=vc4-kms-v3d[[:space:]]*$/dtoverlay=vc4-kms-v3d,cma-256/' "$BOOT_CONFIG"
+    echo "Set the graphics memory to 256 MB in $BOOT_CONFIG (takes effect the next time the Pi starts)"
+  fi
   echo uinput >/etc/modules-load.d/framedrive-remote.conf
 fi
 
