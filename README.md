@@ -16,10 +16,10 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 |---|---|
 | **Art** | Two halves. **My art** is your library on the Pi: everything in it is sent to the TV for Art Mode, and pictures that reached the TV some other way are listed under it, to show or remove. **Explore** finds pictures to add in open collections: museums, Wikimedia, NASA and more |
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
-| **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
-| **Roads** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
+| **Transit** | A map of the buses on your routes, and when the next ones reach your stops |
+| **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
 | **Flights** | The aircraft in the sky around home on a map, the ones coming this way listed nearest first, with airline, aircraft, route and altitude |
-| **Nearby** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
+| **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
 | **Pi** | The Pi's own temperature, load, memory and Wi-Fi signal, now and as graphs |
 
 ## Status
@@ -119,9 +119,12 @@ Know what this rests on:
   number above all the others, and stops sending if one does not (restart
   `framedrive-web` to try again). It also stops at number 9900: nobody here
   has seen what the TV does when four digits run out.
-- **Pictures an earlier version put on the TV by USB** stay there, but the Pi
-  cannot tell which TV picture each one is. They are not sent again; remove
-  them under **Only on the TV** if you want them gone.
+- **Pictures an earlier version put on the TV by USB** are not sent again.
+  The Pi finds which TV picture each one is by comparing the TV's small
+  previews with your photos (once, while the TV is on), and from then on
+  treats it like any other. It goes by a clear match only: a photo nearly the
+  same as two TV pictures is left as it is, and one clearly not on the TV any
+  more is sent again.
 
 ## Buses
 
@@ -196,7 +199,7 @@ and copy the file to the Pi, owned by `framedrive`, mode 600. It holds the
 keys that let the Pi into the thermostat, so it never goes in this folder. A
 thermostat that is already in Apple's Home app has to be removed from it first.
 
-## Roads
+## Traffic
 
 How fast the roads are moving, on FrameDrive's own map at three scales:
 **Region**, **City** and **Closer**. The roads are OpenStreetMap's, drawn like
@@ -292,7 +295,7 @@ from [CelesTrak](https://celestrak.org) twice a day; if the orbit cannot be
 fetched for a week, the passes are no longer shown because they would be
 minutes out. `FRAMEDRIVE_ISS_URL` changes where the orbit comes from.
 
-## Nearby
+## Places
 
 A board of the places you care about, each marked open or closed by the Pi's
 own clock, with today's hours and when it next opens or closes. You enter the
@@ -475,11 +478,11 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_WEATHER_PLACE`, `FRAMEDRIVE_WEATHER_NAME` | Your town's `latitude,longitude` and its name, for [Weather](#weather). Empty: off. |
 | `FRAMEDRIVE_WEATHER_URL` | Optional: another Open-Meteo-compatible forecast server. |
 | `FRAMEDRIVE_RADAR_URL`, `FRAMEDRIVE_ALERTS_URL` | `off` to leave the radar or the alerts out of the Weather screen. |
-| `FRAMEDRIVE_GOOGLE_KEY` | Optional Google key for the [Nearby](#nearby) screen's hours. Empty: only the hours you type in. |
+| `FRAMEDRIVE_GOOGLE_KEY` | Optional Google key for the [Places](#places) screen's hours. Empty: only the hours you type in. |
 | `FRAMEDRIVE_PLACES_NEAR` | Optional words added to a place's name when searching for it, such as your town. The weather name if unset. |
 | `FRAMEDRIVE_PLACES_SEARCH` | Optional: the search address a place's name is added to, `https://www.google.com/search?q=` by default. |
 | `FRAMEDRIVE_SMITHSONIAN_KEY` | Optional free api.data.gov key for the Smithsonian in [Explore](#explore-finding-pictures-online). Empty: a shared demo key, a few searches an hour. |
-| `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Roads](#roads) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
+| `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
 | `FRAMEDRIVE_PLANES`, `FRAMEDRIVE_PLANES_WIDTH_KM` | Where [Flights](#flights) come from: empty for the free public feeds, `off`, or another feed's address (with `{lat}`, `{lon}` and `{nm}` in it, or your own receiver's `aircraft.json`); and how many kilometres wide the map is (90). |
 | `FRAMEDRIVE_CLOSURES`, `FRAMEDRIVE_CLOSURES_CREDIT` | The addresses of your city's [road closure](#road-closures) layers, separated by spaces, and the credit to print for them. Empty: no closures on the maps. |
 

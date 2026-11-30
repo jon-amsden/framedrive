@@ -5,6 +5,7 @@ step with the library on the Pi, over the TV's network service (frametv.py):
 a picture added to the library is loaded onto the TV, one deleted from the
 library is deleted from the TV, one cropped again is replaced. It can also
 list everything in the TV's My Photos, show a picture, and delete any of them.
+Photos an older, USB version put on the TV are found there by their previews.
 
 A worker thread does the talking, so the page never waits on the TV. If the
 TV is off, the changes wait until it is on.
@@ -38,6 +39,12 @@ HIGHEST_NUMBER = 9900  # stop before the TV's four-digit picture numbers run out
 LOOK_EVERY = 20  # seconds between looks at whether the TV is on
 LIST_FRESH = 20  # seconds the TV's list of pictures is reused
 REMOTE_STATE = Path("/run/framedrive-remote/state")
+# Matching a TV picture to a library photo by their previews: the mean
+# difference (0-255) of 32 x 18 colour versions. The same picture measured
+# 0.1-0.6 on one TV, the next nearest at least 14.
+MATCH_CLOSE = 3.0  # at most this far to be the same picture
+MATCH_APART = 10.0  # and the next nearest at least this much further
+MATCH_NONE = 10.0  # nothing nearer than this: the photo is not on the TV
 
 
 def _minutes(value, default):
@@ -70,6 +77,8 @@ class TV:
         self.waiting = 0
         self.listed = (0.0, [])
         self.started = False
+        self.match_key = None  # what the last matching looked at, so it is not repeated
+        self.prints = {}  # library photo -> (size, fingerprint)
 
     # --- what is remembered between runs
 
@@ -255,6 +264,7 @@ class TV:
                 art, showing = tv.art_mode(), tv.current().get("content_id", "")
             with self.lock:
                 self.art_mode, self.showing, self.problem = art, showing, ""
+            self._match_earlier()
             return
         if self.halted:
             return
@@ -348,6 +358,92 @@ class TV:
                 print(f"tv: page untouched for {IDLE_MINUTES:g} min; switched the TV to Art Mode", flush=True)
             except (TVError, OSError, ValueError) as exc:
                 print(f"tv: could not switch to Art Mode: {exc!r}", flush=True)
+
+
+    # --- finding the pictures an older version put on the TV
+
+    def _match_earlier(self):
+        """Work out which TV picture each photo the older USB version put on
+        the TV is, by comparing previews. A photo found is then the TV's like
+        any other (shown, replaced and deleted there). One clearly not on the
+        TV any more is sent again. Anything less than clear is left alone."""
+        with self.lock:
+            earlier = dict(self.state["earlier"])
+            claimed = {v["id"] for v in self.state["on_tv"].values()}
+        if not earlier:
+            return
+        unclaimed = [r["id"] for r in self.contents() if r["id"] not in claimed]
+        key = (tuple(sorted(earlier.items())), tuple(unclaimed))
+        if key == self.match_key:
+            return
+        self.match_key = key
+        missing = [c for c in unclaimed if not (THUMBS / f"{c}.jpg").exists()]
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        for start in range(0, len(missing), 12):
+            with self.talking, self._channel() as tv:
+                found = tv.thumbnails(missing[start:start + 12])
+            for found_id, data in found.items():
+                tmp = THUMBS / f"{found_id}.tmp"
+                tmp.write_bytes(data)
+                os.replace(tmp, THUMBS / f"{found_id}.jpg")
+        theirs = {}
+        for content_id in unclaimed:
+            try:
+                theirs[content_id] = _fingerprint(THUMBS / f"{content_id}.jpg")
+            except (OSError, ValueError):
+                pass
+        every_preview = len(theirs) == len(unclaimed)
+        found, gone = {}, []
+        for name, size in earlier.items():
+            try:
+                mine = self._print_of(name, size)
+            except (OSError, ValueError):
+                continue
+            ranked = sorted((_difference(mine, p), c) for c, p in theirs.items())
+            nearest = ranked[0][0] if ranked else None
+            if nearest is not None and nearest <= MATCH_CLOSE and (
+                    len(ranked) == 1 or ranked[1][0] - nearest >= MATCH_APART):
+                found.setdefault(ranked[0][1], []).append(name)
+            elif every_preview and (nearest is None or nearest > MATCH_NONE):
+                gone.append(name)
+        with self.lock:
+            matched = 0
+            for content_id, names in found.items():
+                if len(names) != 1:
+                    continue  # two photos alike: which is which can't be told
+                name = names[0]
+                if self.state["earlier"].get(name) == earlier[name]:
+                    self.state["on_tv"][name] = {"id": content_id, "size": earlier[name]}
+                    del self.state["earlier"][name]
+                    matched += 1
+            for name in gone:
+                if self.state["earlier"].get(name) == earlier[name]:
+                    del self.state["earlier"][name]  # the next look sends it
+            if matched or gone:
+                self._save()
+                self.listed = (0.0, [])
+        if matched or gone:
+            print(f"tv: found {matched} earlier photos on the TV; {len(gone)} not there, to send again; "
+                  f"{len(earlier) - matched - len(gone)} unclear", flush=True)
+            self.wake.set()
+
+    def _print_of(self, name, size):
+        kept = self.prints.get(name)
+        if not kept or kept[0] != size:
+            kept = self.prints[name] = (size, _fingerprint(PHOTOS / name))
+        return kept[1]
+
+
+def _fingerprint(path):
+    """A picture shrunk to 32 x 18 colours, for telling pictures apart."""
+    from PIL import Image
+    with Image.open(path) as image:
+        image.draft("RGB", (480, 270))  # a JPEG decodes small, far faster
+        return image.convert("RGB").resize((32, 18), Image.BOX).tobytes()
+
+
+def _difference(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
 class _Halt(Exception):
