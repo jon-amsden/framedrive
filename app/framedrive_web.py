@@ -40,6 +40,7 @@ import ecobee
 import health
 import places
 import radar
+import sky
 import sources
 import traffic
 import transit
@@ -672,6 +673,21 @@ def weather_now():
         return jsonify(error=str(exc)), 503
 
 
+@app.get("/api/sky")
+def sky_now():
+    """What can be seen at a moment (now, or ?at= seconds), and the space station's passes."""
+    try:
+        at = float(request.args["at"]) if request.args.get("at") else None
+    except ValueError:
+        at = None
+    try:
+        report = sky.SKY.report(at)
+    except sky.SkyError as exc:
+        return jsonify(error=str(exc)), 503
+    report["cloud"] = weather.cloud_at(report["at"])
+    return jsonify(report)
+
+
 @app.get("/api/thermostat")
 def thermostat_now():
     try:
@@ -888,6 +904,7 @@ def main():
     tvart.TELEVISION.start()
     health.HEALTH.start()
     weather.start()
+    sky.SKY.start()
     ecobee.THERMOSTAT.start()
     places.start()
     try:

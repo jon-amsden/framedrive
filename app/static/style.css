@@ -497,12 +497,12 @@ html[data-tv] .viewer-info h2, html[data-tv] #viewer-meta { white-space: nowrap;
 
 /* On the TV each of these fills the space under the header exactly, with the
    same edge on all four sides: nothing to scroll, nothing cut off. */
-html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="weather"]) {
+html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="sky"], [data-view="weather"]) {
   display: flex;
   flex-direction: column;
   height: 100vh;
 }
-html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="weather"]) > main:not([hidden]) {
+html[data-tv] body:is([data-view="buses"], [data-view="traffic"], [data-view="sky"], [data-view="weather"]) > main:not([hidden]) {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -513,7 +513,7 @@ html[data-tv] .map-box { flex: 1; min-height: 0; }
 html[data-tv] .map-box .bus-map { width: 100%; height: 100%; }
 .map-box .empty { margin: 3rem 0; }
 body[data-view="buses"] #banner, body[data-view="weather"] #banner,
-body[data-view="traffic"] #banner, body[data-view="pi"] #banner, body[data-view="places"] #banner { display: none; }
+body[data-view="traffic"] #banner, body[data-view="sky"] #banner, body[data-view="pi"] #banner, body[data-view="places"] #banner { display: none; }
 .bus-map {
   display: block;
   width: 100%;
@@ -696,3 +696,41 @@ html[data-tv] .charts .chart-card { margin: 0; }
   background: var(--bg); color: var(--text); border: 1px solid var(--line); font: inherit; line-height: 1.5;
 }
 #traffic-zoom .note { margin-left: 0.8rem; }
+
+/* Sky: the chart on the left, what to look for and the station's passes beside it. */
+.sky-screen { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.4rem; align-items: start; }
+.sky-chart { margin: 0; display: grid; gap: 0.4rem; justify-items: center; }
+.sky-chart svg { width: 100%; max-width: 46rem; aspect-ratio: 1; display: block; font-family: inherit; }
+.sky-chart figcaption { margin: 0; text-align: center; }
+.sky-side { display: grid; gap: 0.6rem; align-content: start; min-width: 0; }
+.sky-side h2 { margin: 0.2rem 0 0; font-size: 1.8rem; font-weight: 500; }
+.sky-side h3 { margin: 0.5rem 0 0; font-size: 0.85rem; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.06em; }
+.sky-summary { margin: 0; color: var(--muted); }
+#sky-when button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.sky-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+.sky-list li { display: grid; gap: 0.1rem; padding: 0.45rem 0.8rem; background: var(--panel); border: 1px solid var(--line);
+  border-left: 0.3rem solid var(--line); }
+.sky-list li.planet { border-left-color: rgb(226, 112, 98); }
+.sky-list li.nothing { grid-column: 1 / -1; color: var(--muted); }
+.sky-list b { font-size: 1.1rem; font-weight: 600; }
+.sky-list li > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sky-list small, .sky-passes small { color: var(--muted); }
+.sky-passes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem; }
+.sky-passes .note { grid-column: 1 / -1; margin: 0; }
+.sky-passes button > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sky-passes button { display: grid; gap: 0.1rem; text-align: left; padding: 0.5rem 0.8rem; border-left: 0.3rem solid rgb(92, 160, 220); }
+.sky-passes button[aria-pressed="true"] { background: var(--raised); outline: 1px solid rgb(92, 160, 220); }
+.sky-passes b { font-size: 1.1rem; }
+.sky-side .credit { margin: 0.4rem 0 0; font-size: 0.8rem; }
+@media (max-width: 60rem) { .sky-screen { grid-template-columns: 1fr; } }
+/* On the TV it fills the space under the header: the chart as tall as that space allows. */
+html[data-tv] .sky-screen { display: flex; flex: 1; min-height: 0; align-items: stretch; }
+html[data-tv] .sky-chart { flex: none; height: 100%; aspect-ratio: 0.93; display: flex; flex-direction: column; }
+html[data-tv] .sky-chart svg { flex: 1; min-height: 0; width: 100%; height: auto; max-width: none; }
+html[data-tv] .sky-side { flex: 1; min-height: 0; overflow: hidden; }
+html[data-tv] .sky-list li { padding-block: 0.3rem; }
+html[data-tv] .sky-passes button { padding-block: 0.35rem; }
+html[data-tv] .sky-side h2 { font-size: 1.6rem; margin: 0; }
+html[data-tv] .sky-side { gap: 0.5rem; }
+

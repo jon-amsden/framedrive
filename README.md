@@ -241,6 +241,31 @@ The layers are read by these field names: `STREET_NAME`, `STREET_FROM`,
 `STREET_TO`, `DATE_FROM`, `DATE_TO`, `STATUS`, `CLOSURE_TYPE` and `REASON`. A
 layer that names its fields differently will show nothing.
 
+## Sky
+
+What can be seen from home, judged for a city sky where only the brightest
+stars get through: the Moon and its phase, the planets, the bright stars, a
+few star patterns that are easy to find (the Big Dipper, Orion, Cassiopeia,
+the Summer Triangle and others, drawn as lines) and a handful of clusters
+that show in binoculars. Each is listed with where to look ("in the SSE, 47°
+up"), and all of them are drawn on a chart of the whole sky as seen looking
+straight up. **Earlier**, **Later** and **Tonight** step the chart to another
+hour.
+
+Beside it are the International Space Station's passes over the next five
+days that can be seen: only those where the station is lit by the Sun, at
+least 10° up, while the sky here is dark. Pressing OK on one shows the sky at
+that moment with the station's path across it. The screen also shows when it
+gets dark, and, for the next 24 hours, the forecast's cloud cover.
+
+It uses the weather's place and needs no setting of its own. Positions are
+worked out on the Pi with [Skyfield](https://rhodesmill.org/skyfield/), so the
+place is not sent anywhere for it. The Pi fetches NASA JPL's DE421 table of the
+planets once (17 MB, into `sky/` in the data folder) and the station's orbit
+from [CelesTrak](https://celestrak.org) twice a day; if the orbit cannot be
+fetched for a week, the passes are no longer shown because they would be
+minutes out. `FRAMEDRIVE_ISS_URL` changes where the orbit comes from.
+
 ## Places
 
 A board of the places you care about, each marked open or closed by the Pi's
@@ -444,6 +469,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `ecobee.py` | | Read the thermostat over HomeKit, count today's heating and cooling |
 | `health.py` | | Read the Pi's own sensors and Wi-Fi signal and keep their history in `health.csv` |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
+| `sky.py` | | Work out what is up and the space station's passes, from the weather's place |
 | `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
 | `framedrive-netwatch.service` → `framedrive-netwatch` | root | Brings the Pi back onto the network when it drops off (see [Staying on the network](#staying-on-the-network)) |
 | `framedrive-kiosk.service` → `cage` → `framedrive-kiosk` → Chromium | `framedrive-kiosk` (unprivileged) | Shows the page full-screen on HDMI, at 1080p, from boot. Takes the place of the text login on the first console |

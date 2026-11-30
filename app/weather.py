@@ -65,7 +65,7 @@ def _shape(raw):
     for i, when in enumerate(hourly["time"][:24]):
         _, icon = describe(hourly["weather_code"][i], hourly["is_day"][i])
         hours.append({"time": when, "temp": hourly["temperature_2m"][i], "picture": icon,
-                      "chance": hourly["precipitation_probability"][i]})
+                      "chance": hourly["precipitation_probability"][i], "cloud": hourly["cloud_cover"][i]})
     days = []
     for i, when in enumerate(daily["time"]):
         text, icon = describe(daily["weather_code"][i])
@@ -80,7 +80,7 @@ def _shape(raw):
         "wind": now["wind_speed_10m"], "gusts": now["wind_gusts_10m"],
         "wind_from": COMPASS[int((now["wind_direction_10m"] + 22.5) // 45) % 8],
         "humidity": now["relative_humidity_2m"],
-        "hours": hours, "days": days,
+        "hours": hours, "days": days, "offset": raw.get("utc_offset_seconds", 0),
         "credit": "Weather data by Open-Meteo.com",
     }
 
@@ -106,7 +106,7 @@ def forecast():
             "latitude": round(PLACE[0], 1), "longitude": round(PLACE[1], 1),  # a city, not a street
             "current": "temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,"
                        "wind_gusts_10m,wind_direction_10m,relative_humidity_2m",
-            "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
+            "hourly": "temperature_2m,precipitation_probability,weather_code,is_day,cloud_cover",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
                      "precipitation_sum,snowfall_sum,sunrise,sunset",
             "timezone": "auto", "forecast_days": 7, "forecast_hours": 24,
@@ -122,6 +122,16 @@ def forecast():
             raise WeatherError("The forecast service did not answer") from exc
         _kept["forecast"], _kept["at"] = shaped, now
         return shaped
+
+
+def cloud_at(seconds):
+    """The forecast's cloud cover, in percent, for the hour holding this moment; None past its 24 hours."""
+    try:
+        kept = forecast()
+    except WeatherError:
+        return None
+    hour = time.strftime("%Y-%m-%dT%H:00", time.gmtime(seconds + kept.get("offset", 0)))
+    return next((h.get("cloud") for h in kept["hours"] if h["time"] == hour), None)
 
 
 # --- Official alerts ------------------------------------------------------------

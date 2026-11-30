@@ -381,7 +381,7 @@ document.addEventListener("visibilitychange", () => {
 // Tabs
 // ---------------------------------------------------------------------------
 
-const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "places", "pi", "settings"];
+const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "sky", "places", "pi", "settings"];
 
 function showView(name) {
   currentView = name;
@@ -398,6 +398,7 @@ function showView(name) {
   showWeather(name === "weather");
   showPi(name === "pi");
   showTraffic(name === "traffic");
+  showSky(name === "sky");
   showPlaces(name === "places");
 }
 for (const view of VIEWS) $(`tab-${view}`).addEventListener("click", () => showView(view));
@@ -881,6 +882,319 @@ for (const button of $("traffic-zoom").querySelectorAll("button")) {
     trafficView = button.dataset.view;
     remember("traffic-view", trafficView);
     showTraffic(true);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Sky: what can be seen from here, now or at another hour, and the space
+// station's passes. Everything is worked out on the Pi; this draws it.
+// ---------------------------------------------------------------------------
+
+const SKY_EVERY = 60000;
+// The bus map's colours (transit.THEMES dark), so every map in the app looks alike.
+const SKY_INK = {
+  paper: "rgb(22,24,28)", ink: "rgb(236,232,222)", soft: "rgb(150,147,140)", faint: "rgb(60,63,70)",
+  street: "rgb(62,66,75)", major: "rgb(112,116,128)", label: "rgb(184,180,170)",
+  blue: "rgb(92,160,220)", red: "rgb(226,112,98)", green: "rgb(118,192,132)", purple: "rgb(190,146,214)",
+};
+const skyState = { at: null, pass: null, report: null, timer: null };
+
+const skyClock = (seconds) =>
+  new Date(seconds * 1000).toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+function skyDay(seconds) {
+  const when = new Date(seconds * 1000);
+  const days = Math.round((new Date(when).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days === -1) return "Yesterday";
+  return when.toLocaleDateString("en", { weekday: "long" });
+}
+const skyCompass = (az) =>
+  ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"][Math.round(az / 22.5) % 16];
+function skyWhere(alt, az) {
+  if (alt >= 80) return "overhead";
+  const height = alt < 20 ? "low in the " : alt >= 55 ? "high in the " : "in the ";
+  return `${height}${skyCompass(az)}, ${Math.round(alt)}° up`;
+}
+
+// Looking straight up: north at the top, east on the left; the edge is the horizon.
+function skyPoint(alt, az) {
+  const r = (100 * (90 - Math.max(alt, 0))) / 90;
+  const a = (az * Math.PI) / 180;
+  return [-r * Math.sin(a), -r * Math.cos(a)];
+}
+const skyRound = (v) => Math.round(v * 10) / 10;
+
+function svgEl(name, attrs, text) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+// The Moon as it looks: the lit part on the right while it grows, on the left as it shrinks.
+function moonShape(x, y, r, angle) {
+  const g = svgEl("g", {});
+  g.append(svgEl("circle", { cx: x, cy: y, r, fill: SKY_INK.faint }));
+  const lit = (1 - Math.cos((angle * Math.PI) / 180)) / 2;
+  const waxing = angle < 180;
+  const side = waxing ? 1 : 0; // which half is lit
+  const bulge = Math.abs(1 - 2 * lit) * r;
+  const sweep = lit > 0.5 ? side : 1 - side;
+  g.append(svgEl("path", {
+    d: `M${x},${y - r} A${r},${r} 0 0 ${side} ${x},${y + r} A${bulge},${r} 0 0 ${sweep} ${x},${y - r}Z`,
+    fill: SKY_INK.ink,
+  }));
+  return g;
+}
+
+function paintSkyChart(report) {
+  const svg = $("sky-chart");
+  const parts = [];
+  parts.push(svgEl("circle", { cx: 0, cy: 0, r: 100, fill: SKY_INK.paper, stroke: SKY_INK.major, "stroke-width": 0.6 }));
+  for (const alt of [30, 60]) {
+    parts.push(svgEl("circle", { cx: 0, cy: 0, r: (100 * (90 - alt)) / 90, fill: "none", stroke: SKY_INK.faint, "stroke-width": 0.4 }));
+  }
+  for (const [letter, az, size] of [["N", 0, 9], ["E", 90, 9], ["S", 180, 9], ["W", 270, 9],
+    ["NE", 45, 5.5], ["SE", 135, 5.5], ["SW", 225, 5.5], ["NW", 315, 5.5]]) {
+    const [x, y] = skyPoint(-10, az);
+    parts.push(svgEl("text", { x: skyRound(x), y: skyRound(y), "font-size": size, fill: SKY_INK.label,
+      "text-anchor": "middle", "dominant-baseline": "central" }, letter));
+  }
+  const byName = new Map(report.objects.map((o) => [o.name, o]));
+  // Shapes first, under the stars.
+  for (const line of Object.values(report.shapes)) {
+    for (let i = 1; i < line.length; i++) {
+      const a = byName.get(line[i - 1]);
+      const b = byName.get(line[i]);
+      if (!a || !b || a.alt < 0 || b.alt < 0) continue;
+      const [x1, y1] = skyPoint(a.alt, a.az);
+      const [x2, y2] = skyPoint(b.alt, b.az);
+      parts.push(svgEl("line", { x1: skyRound(x1), y1: skyRound(y1), x2: skyRound(x2), y2: skyRound(y2),
+        stroke: SKY_INK.street, "stroke-width": 0.6 }));
+    }
+  }
+  const labels = [];
+  for (const o of report.objects) {
+    if (o.alt < 0) continue;
+    const [x, y] = skyPoint(o.alt, o.az);
+    const colour = o.seen ? SKY_INK.ink : SKY_INK.major;
+    if (o.kind === "star") {
+      parts.push(svgEl("circle", { cx: skyRound(x), cy: skyRound(y), r: skyRound(Math.max(0.5, 2.1 - 0.42 * o.mag)), fill: colour }));
+      if (o.mag < 1.6) labels.push([x, y + 4.8, o.name, SKY_INK.label, 4.6, 10 + o.mag]);
+    } else if (o.kind === "cluster") {
+      parts.push(svgEl("circle", { cx: skyRound(x), cy: skyRound(y), r: 2.2, fill: "none", stroke: colour,
+        "stroke-width": 0.5, "stroke-dasharray": "0.9 0.9" }));
+      labels.push([x, y + 5.5, o.name, SKY_INK.soft, 4, 5]);
+    } else if (o.kind === "planet") {
+      parts.push(svgEl("rect", { x: skyRound(x - 1.9), y: skyRound(y - 1.9), width: 3.8, height: 3.8,
+        fill: o.seen ? SKY_INK.red : "none", stroke: SKY_INK.red, "stroke-width": 0.5 }));
+      labels.push([x, y + 6, o.name, SKY_INK.red, 5.2, 1]);
+    } else if (o.kind === "moon") {
+      parts.push(moonShape(skyRound(x), skyRound(y), 4.5, report.moon.angle));
+      labels.push([x, y + 9, "Moon", SKY_INK.ink, 5.2, 0]);
+    }
+  }
+  // The station: the chosen pass's path, and where it is at this moment if it is up.
+  const pass = skyState.pass;
+  if (pass) {
+    const points = pass.track.map(([alt, az]) => skyPoint(alt, az).map(skyRound).join(",")).join(" ");
+    parts.push(svgEl("polyline", { points, fill: "none", stroke: SKY_INK.blue, "stroke-width": 1.2 }));
+    const [sx, sy] = skyPoint(pass.start.alt, pass.start.az);
+    const [ex, ey] = skyPoint(pass.end.alt, pass.end.az);
+    parts.push(svgEl("circle", { cx: skyRound(sx), cy: skyRound(sy), r: 1.6, fill: SKY_INK.blue }));
+    labels.push([sx, sy - 4, skyClock(pass.start.t), SKY_INK.blue, 5, 0]);
+    // An arrowhead where it disappears, pointing the way it goes.
+    const [px, py] = skyPoint(...pass.track[Math.max(0, pass.track.length - 2)]);
+    const angle = Math.atan2(ey - py, ex - px);
+    const tip = (d, turn) => `${skyRound(ex - d * Math.cos(angle + turn))},${skyRound(ey - d * Math.sin(angle + turn))}`;
+    parts.push(svgEl("polygon", { points: `${skyRound(ex)},${skyRound(ey)} ${tip(4, 0.45)} ${tip(4, -0.45)}`, fill: SKY_INK.blue }));
+  }
+  const iss = report.iss || {};
+  if (iss.alt > 0) {
+    const [x, y] = skyPoint(iss.alt, iss.az);
+    parts.push(svgEl("rect", { x: skyRound(x - 2), y: skyRound(y - 2), width: 4, height: 4,
+      fill: iss.seen ? SKY_INK.blue : "none", stroke: SKY_INK.blue, "stroke-width": 0.6 }));
+    labels.push([x, y - 4.5, "Space station", SKY_INK.blue, 4.6, 0]);
+  }
+  // Most important first; a label that would sit on one already placed is left off.
+  const placed = [];
+  for (const [x, y, text, fill, size] of labels.sort((a, b) => a[5] - b[5])) {
+    const half = (text.length * size * 0.55) / 2;
+    if (placed.some((p) => Math.abs(p.x - x) < p.half + half && Math.abs(p.y - y) < (p.size + size) / 2)) continue;
+    placed.push({ x, y, half, size });
+    parts.push(svgEl("text", { x: skyRound(x), y: skyRound(y), "font-size": size, fill, "text-anchor": "middle",
+      "dominant-baseline": "central", stroke: SKY_INK.paper, "stroke-width": 1.2, "paint-order": "stroke" }, text));
+  }
+  svg.replaceChildren(...parts);
+}
+
+// The things worth looking for at this moment, brightest and easiest first.
+function skyHighlights(report) {
+  const out = [];
+  const seen = report.objects.filter((o) => o.seen);
+  const moon = seen.find((o) => o.kind === "moon");
+  if (moon) out.push({ name: "Moon", where: skyWhere(moon.alt, moon.az), what: `${report.moon.phase}, ${report.moon.lit}% lit` });
+  for (const o of seen.filter((o) => o.kind === "planet").sort((a, b) => a.mag - b.mag)) {
+    out.push({ name: o.name, where: skyWhere(o.alt, o.az), what: `Planet, in ${o.where}`, planet: true });
+  }
+  const byName = new Map(report.objects.map((o) => [o.name, o]));
+  for (const [name, line] of Object.entries(report.shapes)) {
+    const stars = [...new Set(line.filter(Boolean))].map((s) => byName.get(s));
+    if (name === "Gemini" || !stars.every((s) => s && s.seen)) continue;
+    const alt = stars.reduce((sum, s) => sum + s.alt, 0) / stars.length;
+    const x = stars.reduce((sum, s) => sum + Math.sin((s.az * Math.PI) / 180), 0);
+    const y = stars.reduce((sum, s) => sum + Math.cos((s.az * Math.PI) / 180), 0);
+    const az = ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360;
+    out.push({ name, where: skyWhere(alt, az), what: "Star pattern, lines on the chart" });
+  }
+  for (const o of seen.filter((o) => o.kind === "star" && o.mag < 1.0).sort((a, b) => a.mag - b.mag)) {
+    out.push({ name: o.name, where: skyWhere(o.alt, o.az), what: `Bright star, in ${o.where}` });
+  }
+  for (const o of seen.filter((o) => o.kind === "cluster")) {
+    out.push({ name: o.name, where: skyWhere(o.alt, o.az),
+      what: `${o.how === "binoculars" ? "Binoculars: " : ""}${o.words}` });
+  }
+  return out;
+}
+
+function paintSky(report) {
+  skyState.report = report;
+  const now = skyState.at === null;
+  const at = report.at;
+  $("sky-title").textContent = now ? `Now, ${skyClock(at)}` : `${skyDay(at)}, ${skyClock(at)}`;
+  for (const button of $("sky-when").querySelectorAll("button")) {
+    if (button.dataset.step === "now") button.setAttribute("aria-pressed", String(now && !skyState.pass));
+  }
+  const n = report.night;
+  const bits = [report.state];
+  if (report.cloud !== null && report.cloud !== undefined) {
+    bits.push(report.cloud >= 80 ? `Cloudy (${report.cloud}%): little will show`
+      : report.cloud >= 40 ? `Some cloud (${report.cloud}%)` : `Mostly clear (${report.cloud}% cloud)`);
+  }
+  if (n.dark && n.light) bits.push(`Dark from ${skyClock(n.dark)} to ${skyClock(n.light)}`);
+  const m = report.moon;
+  const moonTimes = [m.rise && `rises ${skyClock(m.rise)}`, m.set && `sets ${skyClock(m.set)}`].filter(Boolean).join(", ");
+  bits.push(`Moon ${m.phase.toLowerCase()}, ${m.lit}% lit${moonTimes ? `, ${moonTimes}` : ""}`);
+  $("sky-summary").textContent = bits.join(" · ");
+
+  const list = skyHighlights(report);
+  $("sky-list").replaceChildren(...list.slice(0, tv ? 6 : 15).map((item) => {
+    const li = document.createElement("li");
+    if (item.planet) li.className = "planet";
+    const name = document.createElement("b");
+    name.textContent = item.name;
+    const where = document.createElement("span");
+    where.textContent = item.where;
+    const what = document.createElement("small");
+    what.textContent = item.what;
+    li.append(name, where, what);
+    return li;
+  }));
+  if (!list.length) {
+    const li = document.createElement("li");
+    li.className = "nothing";
+    li.textContent = report.sun > -0.8
+      ? `It is daytime. ${n.dark ? `The sky is dark enough from ${skyClock(n.dark)}.` : ""}`
+      : "Nothing bright enough is up from here at this hour.";
+    $("sky-list").append(li);
+  }
+  paintPasses(report.iss || {});
+  $("sky-credit").textContent = report.credit + (report.cloud !== null && report.cloud !== undefined ? " · cloud: Open-Meteo" : "");
+  paintSkyChart(report);
+}
+
+function paintPasses(iss) {
+  const box = $("sky-passes");
+  const focusedAt = [...box.children].indexOf(document.activeElement);
+  if (iss.problem || !iss.passes) {
+    const p = document.createElement("p");
+    p.className = "note";
+    p.textContent = iss.problem || "";
+    box.replaceChildren(p);
+    return;
+  }
+  if (!iss.passes.length) {
+    const p = document.createElement("p");
+    p.className = "note";
+    p.textContent = "None in the next five days: it passes over in daylight, or in the Earth's shadow.";
+    box.replaceChildren(p);
+    return;
+  }
+  box.replaceChildren(...iss.passes.map((pass) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(skyState.pass && skyState.pass.top.t === pass.top.t));
+    const top = document.createElement("div");
+    const when = document.createElement("b");
+    when.textContent = `${skyDay(pass.start.t)} ${skyClock(pass.start.t)}`;
+    const how = document.createElement("small");
+    how.textContent = ` · ${Math.round(pass.minutes)} min${pass.top.alt >= 50 ? " · high and bright"
+      : pass.top.alt < 25 ? " · low" : ""}`;
+    top.append(when, how);
+    const path = document.createElement("span");
+    path.textContent = `${pass.start.dir} → ${Math.round(pass.top.alt)}° up in the ${pass.top.dir} → `
+      + (pass.shadow ? `fades out ${pass.end.dir}` : pass.end.dir);
+    button.append(top, path);
+    button.addEventListener("click", () => {
+      skyState.pass = pass;
+      skyState.at = pass.top.t;
+      loadSky();
+    });
+    return button;
+  }));
+  if (focusedAt >= 0 && box.children[focusedAt]) focusOn(box.children[focusedAt]);
+}
+
+async function loadSky() {
+  clearTimeout(skyState.timer);
+  if (currentView !== "sky") return;
+  try {
+    const report = await api(`/api/sky${skyState.at === null ? "" : `?at=${Math.round(skyState.at)}`}`);
+    if (currentView !== "sky") return;
+    paintSky(report);
+    $("sky").hidden = false;
+    $("sky-message").hidden = true;
+  } catch (error) {
+    if ($("sky").hidden) {
+      $("sky-message").textContent = error.message === "Failed to fetch" ? "Can't reach the Pi." : error.message;
+      $("sky-message").hidden = false;
+    }
+  }
+  if (currentView === "sky") skyState.timer = setTimeout(loadSky, skyState.at === null ? SKY_EVERY : 10 * SKY_EVERY);
+}
+
+function showSky(on) {
+  clearTimeout(skyState.timer);
+  if (!on) return;
+  if ($("sky").hidden) {
+    $("sky-message").textContent = "Working out the sky…";
+    $("sky-message").hidden = false;
+  }
+  loadSky();
+}
+
+for (const button of $("sky-when").querySelectorAll("button")) {
+  button.addEventListener("click", () => {
+    const step = button.dataset.step;
+    const shown = skyState.report ? skyState.report.at : Date.now() / 1000;
+    skyState.pass = null;
+    if (step === "now") {
+      skyState.at = null;
+    } else if (step === "dark") {
+      const night = skyState.report && skyState.report.night;
+      const dark = night && night.dark;
+      // The first whole hour after it gets dark tonight; if it already is, the next whole hour.
+      const target = dark && dark > Date.now() / 1000 ? dark : Date.now() / 1000;
+      skyState.at = Math.ceil(target / 3600) * 3600;
+    } else {
+      // Steps land on whole hours: from 7:42, Later is 8:00.
+      const hour = 3600;
+      const base = Number(step) > 0 ? Math.floor(shown / hour) * hour : Math.ceil(shown / hour) * hour;
+      skyState.at = base + Number(step) * hour;
+      if (Math.abs(skyState.at - Date.now() / 1000) < 60) skyState.at = null;
+    }
+    loadSky();
   });
 }
 

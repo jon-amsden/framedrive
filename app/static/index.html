@@ -18,6 +18,7 @@
       <button id="tab-buses" role="tab" aria-controls="view-buses" aria-selected="false">Buses</button>
       <button id="tab-weather" role="tab" aria-controls="view-weather" aria-selected="false">Weather</button>
       <button id="tab-traffic" role="tab" aria-controls="view-traffic" aria-selected="false">Traffic</button>
+      <button id="tab-sky" role="tab" aria-controls="view-sky" aria-selected="false">Sky</button>
       <button id="tab-places" role="tab" aria-controls="view-places" aria-selected="false">Places</button>
       <button id="tab-pi" role="tab" aria-controls="view-pi" aria-selected="false">Pi</button>
       <button id="tab-settings" role="tab" aria-controls="view-settings" aria-selected="false">Settings</button>
@@ -139,6 +140,31 @@
     <div class="map-box">
       <p id="traffic-message" class="empty" hidden></p>
       <img id="traffic-map" class="bus-map" alt="A map of the roads coloured by how fast traffic is moving" hidden>
+    </div>
+  </main>
+
+  <main id="view-sky" class="screen" role="tabpanel" aria-labelledby="tab-sky" hidden>
+    <p id="sky-message" class="empty" hidden></p>
+    <div id="sky" class="sky-screen" hidden>
+      <figure class="sky-chart">
+        <svg id="sky-chart" viewBox="-116 -116 232 232" role="img" aria-label="The whole sky as seen looking straight up"></svg>
+        <figcaption class="note">Looking straight up: north at the top, east on the left, the edge is the horizon.</figcaption>
+      </figure>
+      <div class="sky-side">
+        <div id="sky-when" class="chips" role="group" aria-label="When">
+          <button type="button" data-step="-1">Earlier</button>
+          <button type="button" data-step="now">Now</button>
+          <button type="button" data-step="1">Later</button>
+          <button type="button" data-step="dark">Tonight</button>
+        </div>
+        <h2 id="sky-title"></h2>
+        <p id="sky-summary" class="sky-summary"></p>
+        <h3>Space station passes you can see</h3>
+        <div id="sky-passes" class="sky-passes"></div>
+        <h3>Look for</h3>
+        <ul id="sky-list" class="sky-list"></ul>
+        <p id="sky-credit" class="note credit"></p>
+      </div>
     </div>
   </main>
 
