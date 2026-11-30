@@ -21,7 +21,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
 | **Places** | Your favourite shops and cafés: open or closed now, and a jump to a web search that shows how busy each is |
-| **Pi** | The Pi's own temperature, load and memory, now and as graphs |
+| **Pi** | The Pi's own temperature, load, memory and Wi-Fi signal, now and as graphs |
 
 ## Status
 
@@ -65,6 +65,9 @@ itself **FrameDrive**) and use the TV's remote:
 | Arrows | Move the highlight |
 | OK | Press what is highlighted. On a picture: open it; on the picture inside the crop screen: start and stop moving it with the arrows |
 | Return / Exit | Step back: close what is open, then up to the tabs, then to My photos |
+
+Down with nothing further below scrolls the page, and Up scrolls back. The
+header on the TV carries a clock.
 
 This works through HDMI-CEC, which Samsung calls **Anynet+**; it must be on in
 the TV's settings (it usually is). A USB keyboard plugged into the Pi works the
@@ -256,14 +259,30 @@ search for it (its name plus `FRAMEDRIVE_PLACES_NEAR`, or the weather name),
 because the search engine shows what this cannot: how busy the place is right
 now. On the TV the remote's Return comes back. A third part on a line, after
 another `|`, replaces the search words, or is opened as is if it is a web
-address.
+address. `FRAMEDRIVE_PLACES_SEARCH` changes the search engine.
 
 ## Pi
 
-The Pi's temperature, how busy its processor is, its memory and whether its
-power supply is sagging, with graphs over an hour, six hours, a day or a
-week. A reading is taken every ten seconds; a week of one-a-minute readings
+The Pi's temperature, how busy its processor is, its memory, its Wi-Fi
+signal (in dBm, with bars) and whether its power supply is sagging, with
+graphs over an hour, six hours, a day or a week. A reading is taken every ten seconds; a week of one-a-minute readings
 is kept on the SD card. Everything shown is measured by the Pi itself.
+
+## Staying on the network
+
+A Pi on Wi-Fi behind a TV is hard to reach when it drops off, so
+`framedrive-netwatch` checks once a minute that the router answers. While it
+does not, it reconnects the Wi-Fi (after 2 minutes), reloads the Wi-Fi driver
+(after 6) and restarts the Pi (after 15, and at most once every six hours, so
+a router that is simply off never becomes a Pi that restarts forever). If
+the Pi starts with no saved Wi-Fi connection at all, as a power cut while the
+system was saving them once caused, it rebuilds the connection from the
+card's `network-config`.
+
+The installer also turns off Wi-Fi power saving, keeps the system journal
+across restarts (up to 50 MB), and arms the Pi's hardware watchdog, which
+restarts a Pi that freezes completely. What happened and when is in
+`journalctl -u framedrive-netwatch`, with the signal level at each change.
 
 ## Install
 
@@ -330,7 +349,8 @@ afterwards, write the card again, or log in and use `sudo nmtui`.
   resolution (3840×2160 unless you change it), so it fills the screen. *New
   pictures* chooses the starting point: **Fill the screen** crops the edges;
   **Show the whole picture** keeps everything and bakes bars of a colour you
-  choose into the image.
+  choose into the image. The eyedropper next to the colour picks it from the
+  picture itself (with a mouse or touch, not on the TV).
 - **Adjust the crop**: open any photo. The box in the editor has the TV's
   proportions and shows exactly what the TV will show. Move and zoom, then
   **Save**. You can change it again at any time without losing quality,
@@ -370,6 +390,12 @@ A collection with feeds shows one as soon as you select it, with no search
 needed; type in the search box to search instead, and clear it to go back.
 *Landscape only* hides portrait pictures where the size is known.
 
+On the TV the search box opens an on-screen keyboard. Beside it are your
+recent searches (kept in that browser) or starter ideas, and, as you type,
+ways to finish the words. Those come from DuckDuckGo's suggestions, or
+Wikipedia's titles if DuckDuckGo does not answer, so what you type in the
+search box is sent to them as you type.
+
 The Pi only downloads from these collections' own servers. To add a
 collection, add `search` and `resolve` functions (and optionally feeds) to
 `app/sources.py` and list its image host in `DOWNLOAD_HOSTS`.
@@ -388,9 +414,12 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_BUS_STOPS`, `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Your stops and your transit agency's data, for [Buses](#buses). Empty stops: off. |
 | `FRAMEDRIVE_BUS_HOME`, `FRAMEDRIVE_BUS_WIDTH_KM`, `FRAMEDRIVE_BUS_THEME`, `FRAMEDRIVE_BUS_STREETS` | Optional: where the bus map is centred, how many kilometres wide it is (8), `dark` or `light`, and `off` for no streets. |
 | `FRAMEDRIVE_WEATHER_PLACE`, `FRAMEDRIVE_WEATHER_NAME` | Your town's `latitude,longitude` and its name, for [Weather](#weather). Empty: off. |
+| `FRAMEDRIVE_WEATHER_URL` | Optional: another Open-Meteo-compatible forecast server. |
 | `FRAMEDRIVE_RADAR_URL`, `FRAMEDRIVE_ALERTS_URL` | `off` to leave the radar or the alerts out of the Weather screen. |
 | `FRAMEDRIVE_GOOGLE_KEY` | Optional Google key for the [Places](#places) screen's hours. Empty: only the hours you type in. |
 | `FRAMEDRIVE_PLACES_NEAR` | Optional words added to a place's name when searching for it, such as your town. The weather name if unset. |
+| `FRAMEDRIVE_PLACES_SEARCH` | Optional: the search address a place's name is added to, `https://www.google.com/search?q=` by default. |
+| `FRAMEDRIVE_SMITHSONIAN_KEY` | Optional free api.data.gov key for the Smithsonian in [Explore](#explore-finding-pictures-online). Empty: a shared demo key, a few searches an hour. |
 | `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
 | `FRAMEDRIVE_CLOSURES`, `FRAMEDRIVE_CLOSURES_CREDIT` | The addresses of your city's [road closure](#road-closures) layers, separated by spaces, and the credit to print for them. Empty: no closures on the maps. |
 
@@ -405,9 +434,10 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |
 | `traffic.py`, `closures.py` | | Draw the traffic maps, fetch TomTom's traffic tiles and the city's road closures for them |
 | `ecobee.py` | | Read the thermostat over HomeKit, count today's heating and cooling |
-| `health.py` | | Read the Pi's own sensors and keep their history |
+| `health.py` | | Read the Pi's own sensors and Wi-Fi signal and keep their history in `health.csv` |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
 | `framedrive-power.path` → `framedrive-power` | root | Shuts down or restarts the Pi when the page asks |
+| `framedrive-netwatch.service` → `framedrive-netwatch` | root | Brings the Pi back onto the network when it drops off (see [Staying on the network](#staying-on-the-network)) |
 | `framedrive-kiosk.service` → `cage` → `framedrive-kiosk` → Chromium | `framedrive-kiosk` (unprivileged) | Shows the page full-screen on HDMI, at 1080p, from boot. Takes the place of the text login on the first console |
 | `framedrive-remote.service` → `framedrive-remote` → `cec-client` | root | Turns the TV remote's buttons (HDMI-CEC) into key presses on a virtual keyboard |
 
@@ -427,6 +457,9 @@ curl http://TV-ADDRESS:8001/api/v2/     # from the Pi: does the TV answer, and i
   [Pictures for Art Mode](#pictures-for-art-mode).
 - **The bus map has no streets**: the street server did not answer; it is
   asked again within the hour.
+- **The Pi dropped off the network**: once it is back,
+  `journalctl -u framedrive-netwatch` says when, what was tried, and the
+  signal level at the time.
 
 The page on the TV screen:
 

@@ -2027,7 +2027,7 @@ function hideKeys() {
 }
 
 // Suggestions beside the keys: earlier searches and the starter ideas that
-// match what has been typed, then Wikipedia titles that begin with it.
+// match what has been typed, then completions from DuckDuckGo (or Wikipedia).
 const WORD_SLOTS = 6;
 const words = { timer: 0, request: 0, shown: [], cache: new Map() };
 
