@@ -14,9 +14,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 
 | Screen | What it is |
 |---|---|
-| **My photos** | Your library on the Pi. Everything in it is sent to the TV for Art Mode |
-| **Explore** | Open collections to add pictures from: museums, Wikimedia, NASA and more |
-| **On the TV** | Everything in the TV's My Photos, wherever it came from: show one, or remove it |
+| **Art** | Two halves. **My art** is your library on the Pi: everything in it is sent to the TV for Art Mode, and pictures that reached the TV some other way are listed under it, to show or remove. **Explore** finds pictures to add in open collections: museums, Wikimedia, NASA and more |
 | **Buses** | A map of the buses on your routes, and when the next ones reach your stops |
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
@@ -65,7 +63,7 @@ itself **FrameDrive**) and use the TV's remote:
 |---|---|
 | Arrows | Move the highlight |
 | OK | Press what is highlighted. On a picture: open it; on the picture inside the crop screen: start and stop moving it with the arrows |
-| Return / Exit | Step back: close what is open, then up to the tabs, then to My photos |
+| Return / Exit | Step back: close what is open, then up to the tabs, then to My art |
 
 Down with nothing further below scrolls the page, and Up scrolls back. The
 header on the TV carries a clock.
@@ -76,8 +74,8 @@ same way. The same page opens in any browser on your network, which is how
 photos of your own get onto the Pi; Settings on the TV shows the address.
 
 The HDMI picture is ordinary TV, not Art Mode: Buses and Weather are screens
-to switch to and look at. Art Mode pictures are what **My photos** and
-**Explore** are for.
+to switch to and look at. Art Mode pictures are what the **Art** tab is
+for.
 
 Leave the page on screen for 5 minutes without pressing the remote and the
 Pi puts the TV back into Art Mode (over the network, so it needs
@@ -95,15 +93,16 @@ a small Pi) everything still works from a browser on your network.
 
 Set `FRAMEDRIVE_TV_ADDRESS` to the TV's address on your network (give the TV a
 fixed address in your router). From then on the Pi keeps the TV in step with
-**My photos**:
+**My art**:
 
 - A picture you add is sent to the TV, a few seconds each, and appears in
   **My Photos** in Art Mode with no mat.
 - A picture you delete is removed from the TV. One you crop again is replaced.
 - If the TV is off, the changes wait until it is on.
 - **Show on the TV** makes Art Mode choose a picture.
-- **On the TV** lists everything the TV holds, including pictures from a phone
-  or a USB stick, with previews, and can remove any of them.
+- Under your own pictures, **Only on the TV** lists what the TV holds from
+  elsewhere, such as a phone or a USB stick, with previews, and can show or
+  remove any of them. The picture Art Mode has chosen is marked.
 
 Know what this rests on:
 
@@ -122,7 +121,7 @@ Know what this rests on:
   has seen what the TV does when four digits run out.
 - **Pictures an earlier version put on the TV by USB** stay there, but the Pi
   cannot tell which TV picture each one is. They are not sent again; remove
-  them under **On the TV** if you want them gone.
+  them under **Only on the TV** if you want them gone.
 
 ## Buses
 
@@ -423,9 +422,9 @@ afterwards, write the card again, or log in and use `sudo nmtui`.
 
 ## Explore: finding pictures online
 
-The **Explore** tab searches open collections and adds pictures to *My photos*.
+**Explore**, in the Art tab, searches open collections and adds pictures to *My art*.
 Open a result to see it in the crop editor, choose what the TV will show, and
-press **Add to my photos**; or press **Add** on a tile to take it with the
+press **Add to my art**; or press **Add** on a tile to take it with the
 *New pictures* setting. It is then sent to the TV like any other photo.
 
 | Collection | What is in it | Feeds to browse | Largest size it gives |

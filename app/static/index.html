@@ -12,9 +12,7 @@
   <header class="top">
     <div class="brand"><span class="mark" aria-hidden="true"></span>FrameDrive</div>
     <nav class="tabs" role="tablist">
-      <button id="tab-library" role="tab" aria-controls="view-library" aria-selected="true">My photos</button>
-      <button id="tab-explore" role="tab" aria-controls="view-explore" aria-selected="false">Explore</button>
-      <button id="tab-ontv" role="tab" aria-controls="view-ontv" aria-selected="false">On the TV</button>
+      <button id="tab-art" role="tab" aria-controls="view-library" aria-selected="true">Art</button>
       <button id="tab-buses" role="tab" aria-controls="view-buses" aria-selected="false">Buses</button>
       <button id="tab-weather" role="tab" aria-controls="view-weather" aria-selected="false">Weather</button>
       <button id="tab-traffic" role="tab" aria-controls="view-traffic" aria-selected="false">Traffic</button>
@@ -35,7 +33,11 @@
     <button id="banner-done" hidden>Got it</button>
   </section>
 
-  <main id="view-library" role="tabpanel" aria-labelledby="tab-library">
+  <main id="view-library" role="tabpanel" aria-labelledby="tab-art">
+    <nav class="art-switch" aria-label="Art">
+      <button type="button" data-pane="library" aria-current="page">My art</button>
+      <button type="button" data-pane="explore" aria-current="false">Explore</button>
+    </nav>
     <section class="toolbar">
       <label class="button primary pointer-only">
         Add photos
@@ -65,9 +67,19 @@
       <span class="tv-only">Choose one to change how it is cropped.</span>
     </p>
     <div id="grid" class="grid"></div>
+
+    <section id="elsewhere" class="elsewhere" hidden>
+      <h2>Only on the TV</h2>
+      <p class="note grid-hint">Pictures that reached the TV some other way, such as from a phone. Choose one to show it or remove it.</p>
+      <div id="elsewhere-grid" class="grid"></div>
+    </section>
   </main>
 
-  <main id="view-explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+  <main id="view-explore" role="tabpanel" aria-labelledby="tab-art" hidden>
+    <nav class="art-switch" aria-label="Art">
+      <button type="button" data-pane="library" aria-current="false">My art</button>
+      <button type="button" data-pane="explore" aria-current="page">Explore</button>
+    </nav>
     <div id="sources" class="chips" role="radiogroup" aria-label="Collection"></div>
     <div id="feeds-row" class="feeds" hidden>
       <span class="note">Browse</span>
@@ -90,12 +102,6 @@
     <p id="explore-message" class="empty" hidden></p>
     <div id="results" class="results"></div>
     <div class="more"><button id="more" hidden>More results</button></div>
-  </main>
-
-  <main id="view-ontv" role="tabpanel" aria-labelledby="tab-ontv" hidden>
-    <p id="ontv-note" class="note grid-hint" hidden></p>
-    <p id="ontv-message" class="empty" hidden></p>
-    <div id="ontv-grid" class="grid"></div>
   </main>
 
   <main id="view-buses" class="screen" role="tabpanel" aria-labelledby="tab-buses" hidden>
@@ -243,8 +249,8 @@
       <h2>Pictures on the TV</h2>
       <p class="note">Pictures you add here are sent to the TV over your network, a few seconds each, and
         appear in <b>My Photos</b> in Art Mode with no mat. Pictures you delete here are removed from the TV.
-        If the TV is off, the changes wait until it is on. <b>On the TV</b> lists everything the TV holds,
-        including pictures that came from elsewhere, and can remove any of them.</p>
+        If the TV is off, the changes wait until it is on. Pictures that reached the TV some other way
+        are listed under <b>Art</b> too, and can be shown or removed there.</p>
     </section>
 
     <section class="card" id="address-card" hidden>
@@ -294,7 +300,7 @@
       <h2 id="viewer-title"></h2>
       <p id="viewer-meta" class="note"></p>
       <div class="viewer-actions">
-        <button id="viewer-add" class="primary" autofocus>Add to my photos</button>
+        <button id="viewer-add" class="primary" autofocus>Add to my art</button>
         <button id="viewer-show" hidden>Show on the TV</button>
         <button id="viewer-delete" class="danger" hidden>Delete</button>
         <a id="viewer-link" class="button pointer-only" target="_blank" rel="noopener">View source</a>

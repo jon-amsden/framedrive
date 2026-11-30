@@ -106,7 +106,8 @@ function renderStatus() {
 
 function renderGrid() {
   // Rebuild only when the list itself changed, so polling doesn't cause flicker.
-  const key = state.photos.map((p) => `${p.name}:${p.on_tv}`).join("|");
+  const chosen = chosenName();
+  const key = chosen + "|" + state.photos.map((p) => `${p.name}:${p.on_tv}`).join("|");
   if (key !== renderedKey) {
     renderedKey = key;
     const names = new Set(state.photos.map((p) => p.name));
@@ -148,6 +149,8 @@ function renderGrid() {
           tag.className = "tag";
           tag.textContent = "waiting for the TV";
           tile.append(tag);
+        } else if (photo.name === chosen) {
+          tile.append(chosenTag());
         }
         return tile;
       })
@@ -381,19 +384,25 @@ document.addEventListener("visibilitychange", () => {
 // Tabs
 // ---------------------------------------------------------------------------
 
-const VIEWS = ["library", "explore", "ontv", "buses", "weather", "traffic", "planes", "sky", "places", "pi", "settings"];
+const VIEWS = ["library", "explore", "buses", "weather", "traffic", "planes", "sky", "places", "pi", "settings"];
+// Your pictures and Explore are two halves of the one Art tab.
+const ART = ["library", "explore"];
+const tabFor = (view) => $(ART.includes(view) ? "tab-art" : `tab-${view}`);
+let artPane = "library";
 
 function showView(name) {
   currentView = name;
   document.body.dataset.view = name; // the screens to look at have the page to themselves
-  for (const view of VIEWS) {
-    $(`view-${view}`).hidden = view !== name;
-    $(`tab-${view}`).setAttribute("aria-selected", String(view === name));
+  if (ART.includes(name)) artPane = name;
+  for (const view of VIEWS) $(`view-${view}`).hidden = view !== name;
+  for (const tab of document.querySelectorAll(".tabs button")) {
+    tab.setAttribute("aria-selected", String(tab === tabFor(name)));
   }
+  $("tab-art").setAttribute("aria-controls", `view-${artPane}`);
   hideKeys();
   history.replaceState(null, "", name === "library" ? location.pathname + location.search : `#${name}`);
   if (name === "explore") startExplore();
-  if (name === "ontv") loadOnTv();
+  if (name === "library") loadOnTv();
   showBuses(name === "buses");
   showWeather(name === "weather");
   showPi(name === "pi");
@@ -402,39 +411,39 @@ function showView(name) {
   showSky(name === "sky");
   showPlaces(name === "places");
 }
-for (const view of VIEWS) $(`tab-${view}`).addEventListener("click", () => showView(view));
+for (const view of VIEWS) if (!ART.includes(view)) $(`tab-${view}`).addEventListener("click", () => showView(view));
+$("tab-art").addEventListener("click", () => showView(artPane));
+for (const button of document.querySelectorAll(".art-switch button")) {
+  button.addEventListener("click", () => {
+    const pane = button.dataset.pane;
+    showView(pane);
+    // Keep the highlight on the switch, now in the other half.
+    focusOn(document.querySelector(`#view-${pane} .art-switch [data-pane="${pane}"]`));
+  });
+}
 
 // ---------------------------------------------------------------------------
-// On the TV: everything in the TV's My Photos, wherever it came from
+// Pictures on the TV that this Pi did not put there (from a phone, say), shown
+// under your own. Also says which picture Art Mode has chosen.
 // ---------------------------------------------------------------------------
 
 const onTv = { pictures: [], showing: "", open: null };
 const TV_SOURCES = { usb: "from a USB drive", mobile: "sent over the network" };
 
 async function loadOnTv(fresh = false) {
-  const message = $("ontv-message");
-  if (!onTv.pictures.length) {
-    message.textContent = "Asking the TV…";
-    message.hidden = false;
-  }
   try {
     const reply = await api(`/api/tv/pictures${fresh ? "?fresh=1" : ""}`);
     onTv.pictures = reply.pictures;
     onTv.showing = reply.showing;
   } catch (error) {
-    $("ontv-grid").replaceChildren();
-    $("ontv-note").hidden = true;
-    onTv.pictures = [];
-    message.textContent = error.message;
-    message.hidden = false;
-    return;
+    onTv.pictures = []; // the TV is off or out of reach: the status in the corner says so
+    onTv.showing = "";
   }
-  message.hidden = onTv.pictures.length > 0;
-  message.textContent = "The TV has no pictures in My Photos.";
-  $("ontv-note").hidden = !onTv.pictures.length;
-  $("ontv-note").textContent = `${plural(onTv.pictures.length, "picture")} in My Photos on the TV. Choose one to show it or remove it.`;
-  const focusedAt = [...$("ontv-grid").children].findIndex((tile) => tile.contains(document.activeElement));
-  $("ontv-grid").replaceChildren(...onTv.pictures.map((picture) => {
+  if (state) renderGrid();
+  const others = onTv.pictures.filter((picture) => !picture.name);
+  $("elsewhere").hidden = !others.length;
+  const focusedAt = [...$("elsewhere-grid").children].findIndex((tile) => tile.contains(document.activeElement));
+  $("elsewhere-grid").replaceChildren(...others.map((picture) => {
     const tile = document.createElement("div");
     tile.className = "tile";
     const open = document.createElement("button");
@@ -448,20 +457,28 @@ async function loadOnTv(fresh = false) {
     open.append(img);
     open.addEventListener("click", () => openTvPicture(picture));
     tile.append(open);
-    if (picture.id === onTv.showing) {
-      const tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = "chosen in Art Mode";
-      tile.append(tag);
-    }
+    if (picture.id === onTv.showing) tile.append(chosenTag());
     return tile;
   }));
   if (focusedAt >= 0) {
-    const tiles = $("ontv-grid").children;
+    const tiles = $("elsewhere-grid").children;
     const next = tiles[Math.min(focusedAt, tiles.length - 1)];
     if (next) focusOn(next.querySelector(".open"));
-    else focusOn($("tab-ontv"));
+    else focusFallback();
   }
+}
+
+function chosenTag() {
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = "chosen in Art Mode";
+  return tag;
+}
+
+// The library photo Art Mode has chosen, if it is one of ours.
+function chosenName() {
+  const row = onTv.pictures.find((picture) => picture.id === onTv.showing);
+  return (row && row.name) || "";
 }
 
 function openTvPicture(picture) {
@@ -497,7 +514,7 @@ $("tvpic-show").addEventListener("click", async () => {
 });
 $("tvpic-delete").addEventListener("click", async () => {
   const yes = await ask(
-    onTv.open.name ? "Remove this picture from the TV and from My photos?" : "Remove this picture from the TV? There is no copy of it on the Pi.",
+    "Remove this picture from the TV? There is no copy of it on the Pi.",
     "Remove", { danger: true });
   if (!yes) return;
   if (await tvPictureAction("/api/tv/delete", "Removing…", "Removed.")) {
@@ -2005,12 +2022,12 @@ function paintViewer() {
   } else if (viewer.mode === "explore") {
     const progress = explore.status.get(itemKey(viewer.item));
     const failed = progress && progress !== "adding" && progress !== "added";
-    add.textContent = progress === "adding" ? "Adding…" : progress === "added" ? "Added" : failed ? "Try again" : "Add to my photos";
+    add.textContent = progress === "adding" ? "Adding…" : progress === "added" ? "Added" : failed ? "Try again" : "Add to my art";
     add.disabled = progress === "adding" || progress === "added";
     if (failed) status.className = "note problem";
     status.textContent =
       progress === "adding" ? "Downloading and converting on the Pi…"
-      : progress === "added" ? "In My photos. It is sent to the TV by itself."
+      : progress === "added" ? "In My art. It is sent to the TV by itself."
       : failed ? progress : "";
   }
   // A button that has just been disabled cannot keep the highlight.
@@ -2342,7 +2359,7 @@ function paintStatus(tile, item) {
   add.classList.toggle("done", status === "added");
   add.setAttribute("aria-label", `${add.textContent}: ${item.title}`);
   tile.querySelector(".badge").textContent =
-    status === "adding" ? "Adding…" : status === "added" ? "✓ In My photos" : "";
+    status === "adding" ? "Adding…" : status === "added" ? "✓ In My art" : "";
   tile.querySelector(".problem").textContent = failed ? status : "";
 }
 
@@ -2575,7 +2592,7 @@ function focusFallback() {
     return;
   }
   const first = controls($(`view-${currentView}`))[0];
-  focusOn(currentView === "library" && first ? first : $(`tab-${currentView}`));
+  focusOn(currentView === "library" && first ? first : tabFor(currentView));
 }
 focusFallback.ifLost = () => {
   const active = document.activeElement;
@@ -2656,7 +2673,7 @@ function moveFocus(direction) {
   }
 }
 
-// Back: step out of whatever is open, then up to the tabs, then to My photos.
+// Back: step out of whatever is open, then up to the tabs, then to My art.
 function goBack() {
   if ($("ask").open) {
     $("ask").close("no");
@@ -2673,10 +2690,10 @@ function goBack() {
     return false;
   } else if (!header.contains(document.activeElement)) {
     window.scrollTo(0, 0);
-    focusOn($(`tab-${currentView}`));
+    focusOn(tabFor(currentView));
   } else if (currentView !== "library") {
     showView("library");
-    focusOn($("tab-library"));
+    focusOn($("tab-art"));
   }
   return true;
 }
@@ -2734,4 +2751,5 @@ if (tv) tick();
 
 const startView = location.hash.slice(1);
 if (VIEWS.includes(startView) && startView !== "library") showView(startView);
+else loadOnTv();
 refresh();

@@ -209,6 +209,19 @@ html[data-tv] :is(button, .button, input, .stage):focus {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* --- My photos --------------------------------------------------------------- */
+/* The two halves of Art: your pictures, and Explore. */
+.art-switch { display: flex; margin-bottom: 1rem; }
+.art-switch button {
+  padding: 0.4rem 1.1rem;
+  border-color: var(--line);
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+}
+.art-switch button + button { margin-left: -1px; }
+.art-switch button[aria-current="page"] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); position: relative; }
+.elsewhere { margin-top: 2rem; }
+.elsewhere h2 { margin: 0 0 0.3rem; font-size: 1.05rem; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin-bottom: 1rem; }
 .usage { color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 #selection { display: flex; align-items: center; gap: 0.5rem; }
