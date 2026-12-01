@@ -17,7 +17,9 @@ Plug the camera in and turn it on (CHDK must start with it, from a locked card)
 and within a few seconds this switches it to shooting mode (the lens comes out),
 zooms fully in and focuses at infinity so the wall is a blur, fixes the white
 balance, turns its screen off, and from then on reads the light
-once a minute. Unplug it and the TV keeps its last colour tone.
+every ten seconds; the TV follows the middle of the last three readings, so
+it changes about half a minute after the light does, and one odd reading never
+moves it. Unplug it and the TV keeps its last colour tone.
 
 FRAMEDRIVE_ROOM_TONE maps readings to colour tones, as reading:tone pairs, for
 example "0.77:2,1.01:-1"; readings in between are interpolated, and readings
@@ -43,7 +45,8 @@ TV_ADDRESS = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
 STATE = Path("/run/framedrive-roomlight/state")
 CANON = "04a9"  # USB vendor id
 LOOK = 5  # seconds between looks for a camera
-EVERY = 60  # seconds between readings
+EVERY = 10  # seconds between readings
+LOG_EVERY = 60  # seconds between log lines, unless the TV is changed (the journal is on the SD card)
 CALL_TIMEOUT = 25
 WB_MODE, WB_DAYLIGHT = 272, 1  # CHDK property case for white balance, and its Daylight value
 ISO_STEPS = [100, 200, 400, 800, 1600, 3200]
@@ -210,11 +213,12 @@ def run():
 
 
 def session():
-    """While a camera is plugged in: set it up, then read the light once a minute."""
+    """While a camera is plugged in: set it up, then read the light every EVERY seconds."""
     iso = 800
     ready = False
     sent = None  # the tone last sent to the TV in this session
     recent = []
+    logged = 0.0
     while camera_plugged():
         try:
             if not ready:
@@ -240,7 +244,9 @@ def session():
                     note += f"; TV colour tone set to {tone:+d}"
             elif tone is not None:
                 note += f"; TV colour tone {tone:+d}"
-            log(note)
+            if "set to" in note or time.monotonic() - logged >= LOG_EVERY:
+                log(note)
+                logged = time.monotonic()
             write_state(camera=True, reading=round(ratio, 3), steady=round(steady, 3), tone=sent, iso=iso)
         except CameraError as exc:
             ready = False

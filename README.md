@@ -123,8 +123,10 @@ room's light: cooler in daylight, warmer under lamps.
   card). Within seconds the Pi switches it to shooting mode, zooms it fully in,
   focuses at infinity so the wall is a blur, fixes its white balance at
   Daylight and turns its screen off. Point it at a wall lit like the TV's.
-- Once a minute it averages the live view's blue/red ratio (in linear light):
-  near 1 in daylight, much lower under warm lamps. No picture is kept.
+- Every ten seconds it averages the live view's blue/red ratio (in linear
+  light): near 1 in daylight, much lower under warm lamps. No picture is kept.
+  The TV follows the middle of the last three readings, so it changes about
+  half a minute after the light does.
 - `FRAMEDRIVE_ROOM_TONE` maps readings to tones, as `reading:tone` pairs, for
   example `0.25:0,0.70:-3`. To find yours, set the TV by eye in two different
   lights and read the camera's numbers with
