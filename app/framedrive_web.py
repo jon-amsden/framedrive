@@ -494,7 +494,21 @@ def state():
         display={"width": DISPLAY_W, "height": DISPLAY_H},
         version=VERSION,
         address=address(),
+        screen=screen(),
     )
+
+
+REST_MINUTES = float(os.environ.get("FRAMEDRIVE_REST_MINUTES") or 10)  # 0: never
+
+
+def screen():
+    """For the TV's copy of the page: whether the TV is showing the Pi (None if
+    unknown), and how long untouched before the page rests and stops fetching."""
+    try:
+        showing = json.loads(tvart.REMOTE_STATE.read_text())["showing"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        showing = None
+    return {"showing": showing, "rest_minutes": REST_MINUTES}
 
 
 def frame_from_form(text):

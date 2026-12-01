@@ -11,6 +11,8 @@ let pollTimer = null;
 let uploading = false;
 let display = { width: 3840, height: 2160 };
 let currentView = "library";
+// Whether a screen should keep fetching: open, and the page not resting.
+const live = (view) => currentView === view && resting.size === 0;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -204,6 +206,7 @@ async function refresh() {
     renderStatus();
     renderGrid();
     renderAddress();
+    restIfUnseen();
     // A weather alert in force shows on the Weather tab, whichever screen is open.
     const alert = (state.alerts || [])[0];
     $("tab-weather").dataset.alert = alert ? (alert.colour || "yellow") : "";
@@ -377,8 +380,69 @@ window.addEventListener("drop", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refresh();
+  if (document.hidden) setResting("hidden", true);
+  else {
+    setResting("hidden", false);
+    refresh();
+  }
 });
+
+// ---------------------------------------------------------------------------
+// Resting: the TV's copy of the page stops every screen's fetching while the
+// TV shows something else, or after a while with no press of the remote, and
+// carries on where it was at the next press. Any page also rests while hidden.
+// ---------------------------------------------------------------------------
+
+const resting = new Set(); // why: "hidden", "unseen" (TV on another input), "untouched"
+let lastPress = Date.now();
+let wasShowing = null;
+
+function setResting(why, on) {
+  const before = resting.size > 0;
+  if (on) resting.add(why);
+  else resting.delete(why);
+  const now = resting.size > 0;
+  $("rest").hidden = !now || !tv || resting.has("hidden");
+  if (now === before) return;
+  if (now) stopScreens();
+  else showView(currentView); // fetches the open screen afresh
+}
+
+function stopScreens() {
+  showBuses(false);
+  showWeather(false);
+  showPi(false);
+  showTraffic(false);
+  showPlanes(false);
+  showSky(false);
+  showPlaces(false);
+}
+
+function restIfUnseen() {
+  if (!tv || !state.screen) return;
+  const { showing, rest_minutes: minutes } = state.screen;
+  // Switching to the Pi's input counts as a press: the page wakes for it.
+  if (showing === true && wasShowing === false) lastPress = Date.now();
+  wasShowing = showing;
+  setResting("unseen", showing === false);
+  setResting("untouched", minutes > 0 && Date.now() - lastPress > minutes * 60000);
+}
+
+// A press means someone is looking, whatever CEC said: wake for it.
+function wakeForPress() {
+  lastPress = Date.now();
+  if (!resting.has("untouched") && !resting.has("unseen")) return false;
+  setResting("unseen", false);
+  setResting("untouched", false);
+  return true;
+}
+// The press that wakes the page only wakes it; it does not also move or open.
+window.addEventListener("keydown", (event) => {
+  if (!wakeForPress()) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+window.addEventListener("pointerdown", wakeForPress, true);
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -560,7 +624,7 @@ async function loadBusMap() {
       message.hidden = false;
     }
   }
-  if (currentView === "buses") busTimer = setTimeout(loadBusMap, BUS_EVERY);
+  if (live("buses")) busTimer = setTimeout(loadBusMap, BUS_EVERY);
 }
 
 function showBuses(on) {
@@ -692,7 +756,7 @@ const radar = { kind: "", times: [], ready: new Map(), index: 0, timer: null, li
 
 function radarStep() {
   clearTimeout(radar.timer);
-  if (currentView !== "weather") return;
+  if (!live("weather")) return;
   const shown = radar.times.filter((t) => radar.ready.has(t));
   if (shown.length) {
     radar.index = (radar.index + 1) % shown.length;
@@ -747,7 +811,7 @@ async function showRadar(kind) {
 
 async function loadWeather() {
   clearTimeout(weatherTimer);
-  if (currentView !== "weather") return;
+  if (!live("weather")) return;
   try {
     paintWeather(await api("/api/weather"));
     $("weather").hidden = false;
@@ -758,7 +822,7 @@ async function loadWeather() {
       $("weather-message").hidden = false;
     }
   }
-  if (currentView === "weather") weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
+  if (live("weather")) weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
 }
 
 // Inside, from the thermostat: only what it reports, read every 30 seconds by the Pi.
@@ -812,7 +876,7 @@ function paintIndoor(t) {
 
 async function loadIndoor() {
   clearTimeout(indoorTimer);
-  if (currentView !== "weather") return;
+  if (!live("weather")) return;
   if (!state) {  // the page's settings have not arrived yet
     indoorTimer = setTimeout(loadIndoor, 1000);
     return;
@@ -825,7 +889,7 @@ async function loadIndoor() {
     $("indoor").querySelector("span").textContent = error.message;
     $("indoor").hidden = false;
   }
-  if (currentView === "weather") indoorTimer = setTimeout(loadIndoor, INDOOR_EVERY);
+  if (live("weather")) indoorTimer = setTimeout(loadIndoor, INDOOR_EVERY);
 }
 
 function showWeather(on) {
@@ -880,7 +944,7 @@ async function loadTraffic() {
   }
   // Streets are fetched in the background the first time: look again soon until they are in.
   const waiting = about.waiting && about.waiting.length;
-  if (currentView === "traffic") trafficTimer = setTimeout(loadTraffic, waiting ? 8000 : TRAFFIC_EVERY);
+  if (live("traffic")) trafficTimer = setTimeout(loadTraffic, waiting ? 8000 : TRAFFIC_EVERY);
 }
 
 function showTraffic(on) {
@@ -934,7 +998,7 @@ async function loadPlanes() {
       message.hidden = false;
     }
   }
-  if (currentView === "planes") planesTimer = setTimeout(loadPlanes, PLANES_EVERY);
+  if (live("planes")) planesTimer = setTimeout(loadPlanes, PLANES_EVERY);
 }
 
 function showPlanes(on) {
@@ -1223,7 +1287,7 @@ async function loadSky() {
       $("sky-message").hidden = false;
     }
   }
-  if (currentView === "sky") skyState.timer = setTimeout(loadSky, skyState.at === null ? SKY_EVERY : 10 * SKY_EVERY);
+  if (live("sky")) skyState.timer = setTimeout(loadSky, skyState.at === null ? SKY_EVERY : 10 * SKY_EVERY);
 }
 
 function showSky(on) {
@@ -1314,7 +1378,7 @@ async function loadPlaces() {
   } catch (error) {
     $("places-note").textContent = error.message;
   }
-  if (currentView === "places") placesTimer = setTimeout(loadPlaces, PLACES_EVERY);
+  if (live("places")) placesTimer = setTimeout(loadPlaces, PLACES_EVERY);
 }
 
 function showPlaces(on) {
@@ -1617,7 +1681,7 @@ async function loadPi() {
   } catch (error) {
     $("pi-message").textContent = error.message;
   }
-  if (currentView === "pi") piTimer = setTimeout(loadPi, PI_EVERY);
+  if (live("pi")) piTimer = setTimeout(loadPi, PI_EVERY);
 }
 
 function showPi(on) {
@@ -2744,7 +2808,9 @@ document.addEventListener("keydown", (event) => {
 
 // The time, in the corner of every screen on the TV.
 function tick() {
-  $("clock").textContent = new Date().toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  const now = new Date().toLocaleTimeString("en", { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  $("clock").textContent = now;
+  $("rest-clock").textContent = now;
   setTimeout(tick, 60000 - (Date.now() % 60000) + 50);
 }
 if (tv) tick();
