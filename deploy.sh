@@ -15,7 +15,7 @@ read -r -a SSH <<<"${FRAMEDRIVE_SSH:-ssh}"   # override to connect some other wa
 fingerprint_files=(app/framedrive_web.py app/sources.py app/frametv.py app/tvart.py app/transit.py
                    app/buses.py app/weather.py app/health.py app/radar.py app/places.py app/traffic.py app/closures.py app/ecobee.py
                    app/static/app.js app/static/index.html app/static/style.css
-                   system/framedrive-power system/framedrive-remote system/framedrive-kiosk)
+                   system/framedrive-power system/framedrive-remote system/framedrive-roomlight system/framedrive-kiosk)
 local_print="$(cat "${fingerprint_files[@]}" | shasum -a 256 | cut -c1-12)"
 
 echo "Pushing to $TARGET ..."
@@ -29,7 +29,7 @@ if ! output="$(
       rm -rf ~/framedrive && mv ~/framedrive.new ~/framedrive
       sudo bash ~/framedrive/install.sh
       cd /opt/framedrive
-      echo "FINGERPRINT $(cat framedrive_web.py sources.py frametv.py tvart.py transit.py buses.py weather.py health.py radar.py places.py traffic.py closures.py ecobee.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-power /usr/local/sbin/framedrive-remote /usr/local/bin/framedrive-kiosk | sha256sum | cut -c1-12)"
+      echo "FINGERPRINT $(cat framedrive_web.py sources.py frametv.py tvart.py transit.py buses.py weather.py health.py radar.py places.py traffic.py closures.py ecobee.py static/app.js static/index.html static/style.css /usr/local/sbin/framedrive-power /usr/local/sbin/framedrive-remote /usr/local/sbin/framedrive-roomlight /usr/local/bin/framedrive-kiosk | sha256sum | cut -c1-12)"
       echo "WEB $(systemctl is-active framedrive-web)"
     '
 )"; then

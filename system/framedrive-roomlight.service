@@ -1,0 +1,24 @@
+[Unit]
+Description=FrameDrive: set the TV's colour tone from the room's light (Canon camera with CHDK on USB)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/opt/chdkptp/chdkptp
+
+[Service]
+# Root, for the camera's USB device; the program does nothing until a Canon camera appears.
+EnvironmentFile=/etc/framedrive.conf
+UnsetEnvironment=FRAMEDRIVE_PASSWORD FRAMEDRIVE_GOOGLE_KEY FRAMEDRIVE_TOMTOM_KEY FRAMEDRIVE_SMITHSONIAN_KEY
+ExecStart=/usr/local/sbin/framedrive-roomlight
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# /run/framedrive-roomlight/state: the latest reading and the tone sent, for the page.
+RuntimeDirectory=framedrive-roomlight
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

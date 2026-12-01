@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""FrameDrive: sets the TV's Art Mode colour tone from the colour of the room's light.
+
+A TV's white does not change with the room's light; a print does. Daylight is
+bluish and household lamps are yellow, so one colour tone looks right only part
+of the day. This program reads the light's colour from a Canon camera running
+CHDK, plugged into the Pi by USB, and sets the TV's colour tone (-5 cool to +5
+warm) to suit.
+
+How it reads the light: the camera's white balance is fixed at Daylight, so its
+live view stops correcting for the light and instead shows it. Pointed at a
+wall, the picture's blue/red ratio (in linear light) is the measurement: near
+1.0 in daylight, well below that under warm lamps. Nothing is saved but that average; no picture
+is kept.
+
+Plug the camera in and turn it on (CHDK must start with it, from a locked card)
+and within a few seconds this switches it to shooting mode (the lens comes out),
+zooms fully in and focuses at infinity so the wall is a blur, fixes the white
+balance, turns its screen off, and from then on reads the light
+once a minute. Unplug it and the TV keeps its last colour tone.
+
+FRAMEDRIVE_ROOM_TONE maps readings to colour tones, as reading:tone pairs, for
+example "0.77:2,1.01:-1"; readings in between are interpolated, and readings
+beyond the ends get the end's tone. Empty: nothing is changed on the TV, but
+readings are still logged, which is how to find the pairs.
+
+  framedrive-roomlight          run (started at boot by framedrive-roomlight.service)
+  framedrive-roomlight read     take one reading and print it, without touching the TV
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, "/opt/framedrive")
+
+CHDKPTP_DIR = Path(os.environ.get("FRAMEDRIVE_CHDKPTP") or "/opt/chdkptp")
+TV_ADDRESS = (os.environ.get("FRAMEDRIVE_TV_ADDRESS") or "").strip()
+STATE = Path("/run/framedrive-roomlight/state")
+CANON = "04a9"  # USB vendor id
+LOOK = 5  # seconds between looks for a camera
+EVERY = 60  # seconds between readings
+CALL_TIMEOUT = 25
+WB_MODE, WB_DAYLIGHT = 272, 1  # CHDK property case for white balance, and its Daylight value
+ISO_STEPS = [100, 200, 400, 800, 1600, 3200]
+BRIGHT, DIM = 230, 60  # keep the picture's average between these (0-255), away from clipping and noise
+CLIPPED = 250  # pixels with any channel at or above this are left out
+# The picture's values are on a curve (like any photo); ratios are taken in
+# linear light, so the reading does not shift when the exposure changes.
+LINEAR = [(v / 255 / 12.92) if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in range(256)]
+
+
+def parse_scale(text):
+    pairs = []
+    for part in (text or "").replace(" ", "").split(","):
+        reading, _, tone = part.partition(":")
+        try:
+            pairs.append((float(reading), max(-5, min(5, round(float(tone))))))
+        except ValueError:
+            continue
+    return sorted(pairs)
+
+
+SCALE = parse_scale(os.environ.get("FRAMEDRIVE_ROOM_TONE"))
+
+
+def tone_for(reading):
+    if not SCALE:
+        return None
+    if reading <= SCALE[0][0]:
+        return SCALE[0][1]
+    if reading >= SCALE[-1][0]:
+        return SCALE[-1][1]
+    for (r0, t0), (r1, t1) in zip(SCALE, SCALE[1:]):
+        if r0 <= reading <= r1:
+            return round(t0 + (t1 - t0) * (reading - r0) / (r1 - r0))
+    return None
+
+
+def camera_plugged():
+    for vendor in Path("/sys/bus/usb/devices").glob("*/idVendor"):
+        try:
+            if vendor.read_text().strip() == CANON:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+class CameraError(Exception):
+    pass
+
+
+def chdkptp(command):
+    """Run one chdkptp command against the camera; returns its output."""
+    env = {**os.environ, "LUA_PATH": f"{CHDKPTP_DIR}/lua/?.lua;;"}
+    try:
+        done = subprocess.run([str(CHDKPTP_DIR / "chdkptp"), "-r", "-c", f"-e{command}"], cwd=CHDKPTP_DIR,
+                              env=env, capture_output=True, text=True, timeout=CALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise CameraError("the camera did not answer") from None
+    out = done.stdout + done.stderr
+    if "connected:" not in out:
+        raise CameraError("no CHDK camera answered (is it on, with CHDK started?)")
+    errors = [line for line in out.splitlines() if "ERROR" in line]
+    if errors:
+        raise CameraError(errors[-1].strip())
+    return out
+
+
+def lua(code):
+    """Run Lua on the camera; returns the values it returned, as strings."""
+    out = chdkptp("luar " + code)
+    return [line.split("return:", 1)[1].strip().strip("'") for line in out.splitlines() if "return:" in line]
+
+
+def set_up(iso):
+    """Shooting mode, zoomed fully in and focused at infinity (a blurred patch of wall
+    averages better), white balance at Daylight, the given ISO, screen off."""
+    lua(f"""
+if not get_mode() then
+  switch_mode_usb(1)
+  local t=get_tick_count()+8000
+  repeat sleep(100) until get_mode() or get_tick_count()>t
+  sleep(1500)
+end
+if get_zoom() ~= get_zoom_steps()-1 then
+  set_zoom(get_zoom_steps()-1)
+  sleep(2500)
+end
+if set_mf(true) then sleep(200) set_focus(-1) sleep(500) end
+set_prop({WB_MODE},{WB_DAYLIGHT})
+set_prop(require("propcase").ISO_MODE,{iso})
+press("shoot_half")
+local t=get_tick_count()+3000
+repeat sleep(20) until get_shooting() or get_tick_count()>t
+release("shoot_half")
+sleep(800)
+pcall(set_lcd_display, 0)
+return get_mode(), get_prop({WB_MODE})""")
+
+
+def read_light():
+    """(blue/red, green/red, average level) of the middle of the live view."""
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as folder:
+        frame = Path(folder) / "frame.ppm"
+        chdkptp(f"lvdumpimg -count=1 -vp={frame} -quiet")
+        with Image.open(frame) as image:
+            rgb = image.convert("RGB")
+    w, h = rgb.size
+    middle = rgb.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
+    total = [0.0, 0.0, 0.0]
+    count = 0
+    level = 0
+    for r, g, b in middle.getdata():
+        level += r + g + b
+        if r < CLIPPED and g < CLIPPED and b < CLIPPED:
+            total[0] += LINEAR[r]
+            total[1] += LINEAR[g]
+            total[2] += LINEAR[b]
+            count += 1
+    level /= 3 * middle.width * middle.height
+    if count < 1000 or total[0] <= 0:
+        return None, None, level
+    r, g, b = total
+    return b / r, g / r, level
+
+
+def set_tone(tone):
+    from frametv import ArtChannel, tv_power_state
+    if tv_power_state(TV_ADDRESS, timeout=4) != "on":
+        return False
+    with ArtChannel(TV_ADDRESS) as tv:
+        tv.ask("set_color_temperature", value=tone)
+    return True
+
+
+def write_state(**fields):
+    try:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**fields, "at": time.time()}))
+        os.replace(tmp, STATE)
+    except OSError:
+        pass
+
+
+def log(message):
+    print(f"roomlight: {message}", flush=True)
+
+
+def run():
+    if not (CHDKPTP_DIR / "chdkptp").exists():
+        log(f"no chdkptp at {CHDKPTP_DIR}; nothing to do")
+        while True:
+            time.sleep(3600)
+    log("scale: " + (", ".join(f"{r:g}->{t:+d}" for r, t in SCALE) or "none (readings are logged only)"))
+    while True:
+        write_state(camera=False)
+        while not camera_plugged():
+            time.sleep(LOOK)
+        log("camera plugged in")
+        session()
+        log("camera gone")
+
+
+def session():
+    """While a camera is plugged in: set it up, then read the light once a minute."""
+    iso = 800
+    ready = False
+    sent = None  # the tone last sent to the TV in this session
+    recent = []
+    while camera_plugged():
+        try:
+            if not ready:
+                set_up(iso)
+                ready = True
+                log(f"camera ready (white balance Daylight, ISO {iso})")
+            ratio, green, level = read_light()
+            if level > BRIGHT and iso > ISO_STEPS[0] or level < DIM and iso < ISO_STEPS[-1]:
+                iso = ISO_STEPS[ISO_STEPS.index(iso) + (-1 if level > BRIGHT else 1)]
+                ready = False  # apply the new ISO and read again straight away
+                continue
+            if ratio is None:
+                write_state(camera=True, problem="the picture is too bright or too dark to read")
+                time.sleep(EVERY)
+                continue
+            recent = (recent + [ratio])[-3:]
+            steady = sorted(recent)[len(recent) // 2]  # the middle of the last three
+            tone = tone_for(steady)
+            note = f"reading {ratio:.3f} (steady {steady:.3f}), green/red {green:.3f}, level {level:.0f}, ISO {iso}"
+            if tone is not None and tone != sent and TV_ADDRESS:
+                if set_tone(tone):
+                    sent = tone
+                    note += f"; TV colour tone set to {tone:+d}"
+            elif tone is not None:
+                note += f"; TV colour tone {tone:+d}"
+            log(note)
+            write_state(camera=True, reading=round(ratio, 3), steady=round(steady, 3), tone=sent, iso=iso)
+        except CameraError as exc:
+            ready = False
+            write_state(camera=True, problem=str(exc))
+            log(str(exc))
+        except Exception as exc:  # the TV's errors, network trouble, an unreadable frame
+            log(f"problem: {exc!r}")
+        time.sleep(EVERY)
+
+
+def main():
+    if sys.argv[1:] == ["read"]:
+        set_up(800)
+        ratio, green, level = read_light()
+        print(f"blue/red {ratio:.3f}  green/red {green:.3f}  level {level:.0f}" if ratio else f"unreadable, level {level:.0f}")
+        return
+    run()
+
+
+if __name__ == "__main__":
+    main()

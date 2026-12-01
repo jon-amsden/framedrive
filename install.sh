@@ -84,7 +84,7 @@ install -d -m 755 /opt/framedrive /opt/framedrive/static
 install -m 644 "$SRC"/app/*.py /opt/framedrive/
 install -m 644 "$SRC"/app/static/* /opt/framedrive/static/
 install -m 755 "$SRC/system/framedrive-power" "$SRC/system/framedrive-remote" \
-  "$SRC/system/framedrive-netwatch" /usr/local/sbin/
+  "$SRC/system/framedrive-netwatch" "$SRC/system/framedrive-roomlight" /usr/local/sbin/
 install -m 755 "$SRC/system/framedrive-kiosk" /usr/local/bin/framedrive-kiosk
 install -m 644 "$SRC"/system/*.service "$SRC"/system/*.path /etc/systemd/system/
 
@@ -149,6 +149,16 @@ if ! grep -q '^FRAMEDRIVE_TV_WHITE=' /etc/framedrive.conf; then
 # glows; this makes pictures read as prints. The library is not changed.
 # Changing it sends every picture again. Empty = pictures go as they are.
 FRAMEDRIVE_TV_WHITE=
+EOF
+fi
+
+if ! grep -q '^FRAMEDRIVE_ROOM_TONE=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# With a Canon camera running CHDK plugged in (see README), the TV's colour
+# tone follows the room's light. Pairs of camera reading:tone, for example
+# 0.77:2,1.01:-1 (warm lamps, then daylight). Empty = readings are only logged.
+FRAMEDRIVE_ROOM_TONE=
 EOF
 fi
 
@@ -317,6 +327,9 @@ systemctl restart systemd-journald
 journalctl --flush 2>/dev/null || true
 systemctl enable --now framedrive-power.path framedrive-web.service framedrive-netwatch.service >/dev/null
 systemctl restart framedrive-netwatch.service
+# The room-light camera (optional): starts only once chdkptp is in /opt/chdkptp (see README).
+systemctl enable framedrive-roomlight.service >/dev/null
+systemctl restart framedrive-roomlight.service
 systemctl restart framedrive-web.service
 
 # The TV screen. A running browser is left alone unless its own files changed:

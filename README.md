@@ -112,6 +112,28 @@ fixed address in your router). From then on the Pi keeps the TV in step with
   elsewhere, such as a phone or a USB stick, with previews, and can show or
   remove any of them. The picture Art Mode has chosen is marked.
 
+### Colour tone that follows the room's light (optional)
+
+A print takes on the colour of the light in the room; a TV's white does not.
+With a Canon camera running [CHDK](https://chdk.fandom.com/) plugged into the
+Pi by USB, `framedrive-roomlight` sets the TV's Art Mode colour tone from the
+room's light: cooler in daylight, warmer under lamps.
+
+- Plug the camera in and turn it on (CHDK starting with it, from a locked
+  card). Within seconds the Pi switches it to shooting mode, zooms it fully in,
+  focuses at infinity so the wall is a blur, fixes its white balance at
+  Daylight and turns its screen off. Point it at a wall lit like the TV's.
+- Once a minute it averages the live view's blue/red ratio (in linear light):
+  near 1 in daylight, much lower under warm lamps. No picture is kept.
+- `FRAMEDRIVE_ROOM_TONE` maps readings to tones, as `reading:tone` pairs, for
+  example `0.25:0,0.70:-3`. To find yours, set the TV by eye in two different
+  lights and read the camera's numbers with
+  `journalctl -u framedrive-roomlight`. Empty: readings are only logged.
+- Unplug the camera, or turn it off, and the TV keeps its last tone.
+- It needs `chdkptp` built into `/opt/chdkptp` (the `chdkptp` program and its
+  `lua` folder); the service does not start without it. Tested with a
+  PowerShot SX240 HS.
+
 Know what this rests on:
 
 - **An unofficial service.** It is the one Samsung's own phone app uses, on
