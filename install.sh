@@ -240,6 +240,14 @@ if ! grep -q '^FRAMEDRIVE_SMITHSONIAN_KEY=' /etc/framedrive.conf; then
 FRAMEDRIVE_SMITHSONIAN_KEY=
 EOF
 fi
+if ! grep -q '^FRAMEDRIVE_THERMOSTAT_FROM=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# Optional: the address of a computer in the house (such as a Home Assistant server) that
+# reads the thermostat and sends the readings here. Empty = none are accepted.
+FRAMEDRIVE_THERMOSTAT_FROM=
+EOF
+fi
 # Settings of the USB-drive version that nothing reads any more.
 sed -i -E '/^FRAMEDRIVE_(IMAGE_SIZE_MB|AUTO_IMPORT|BUS_EVERY|BUS_MINUTES)=/d' /etc/framedrive.conf
 

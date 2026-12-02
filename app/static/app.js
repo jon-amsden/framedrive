@@ -825,7 +825,7 @@ async function loadWeather() {
   if (live("weather")) weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
 }
 
-// Inside, from the thermostat: only what it reports, read every 30 seconds by the Pi.
+// Inside, from the thermostat: only what it reports, read every 30 seconds by the Pi or sent to it.
 const INDOOR_EVERY = 30000;
 let indoorTimer = null;
 
@@ -836,16 +836,22 @@ function minutesLabel(minutes) {
 
 function paintIndoor(t) {
   const deg = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
-  const whole = (v) => `${Math.round(v)}°`;
+  const whole = (v) => (v == null ? "–" : `${Math.round(v)}°`);
+  const safe = (text) => {
+    const span = document.createElement("span");
+    span.textContent = text;
+    return span.innerHTML;
+  };
   let setting;
   if (t.mode === "off") setting = "Heating and cooling off";
   else if (t.mode === "auto") setting = `Heat to ${whole(t.heat_at)}, cool above ${whole(t.cool_at)}`;
-  else setting = `${t.mode === "cool" ? "Cool" : "Heat"} to ${whole(t.target)}`;
-  if (t.comfort) setting += ` · ${t.comfort}`;
+  else if (t.mode) setting = `${t.mode === "cool" ? "Cool" : "Heat"} to ${whole(t.target)}`;
+  else setting = t.target == null ? "Setting unknown" : `Set to ${whole(t.target)}`;
+  if (t.comfort) setting += ` · ${safe(t.comfort)}`;
   const running = { heating: "Heating now", cooling: "Cooling now" }[t.state];
   const lines = [`<b class="label">Inside</b>`, `<b class="inside">${deg(t.temp)}</b>`,
     `<span>${setting}</span>`,
-    running ? `<b class="running">${running}</b>` : `<span>Idle${t.humidity != null ? ` · Humidity ${Math.round(t.humidity)}%` : ""}</span>`];
+    running ? `<b class="running">${running}</b>` : `<span>${t.state ? "Idle" : "Heating or not: unknown"}${t.humidity != null ? ` · Humidity ${Math.round(t.humidity)}%` : ""}</span>`];
   if (running && t.humidity != null) lines.push(`<span>Humidity ${Math.round(t.humidity)}%</span>`);
   for (const room of t.rooms) {
     const span = document.createElement("span");

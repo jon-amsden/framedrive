@@ -411,7 +411,9 @@ def guard():
             )
     # Browsers cannot send this header cross-site without a CORS preflight, which
     # we never approve, so another web page cannot delete or push photos for you.
-    if request.method not in ("GET", "HEAD") and request.headers.get("X-FrameDrive") != "1":
+    # (A sent thermostat reading must be JSON from one known address instead.)
+    if (request.method not in ("GET", "HEAD") and request.path != "/api/thermostat"
+            and request.headers.get("X-FrameDrive") != "1"):
         return jsonify(error="Missing X-FrameDrive header"), 403
     return None
 
@@ -439,7 +441,8 @@ def source_error(exc):
 @app.after_request
 def tell_the_tv(response):
     """Anything that changes the library is a reason to look at the TV now."""
-    if request.method == "POST" and response.status_code < 400 and not request.path.startswith("/api/tv/"):
+    if (request.method == "POST" and response.status_code < 400
+            and not request.path.startswith(("/api/tv/", "/api/thermostat"))):
         tvart.TELEVISION.kick()
     return response
 
@@ -710,6 +713,24 @@ def thermostat_now():
         return jsonify(ecobee.THERMOSTAT.report())
     except ecobee.ThermostatError as exc:
         return jsonify(error=str(exc)), 503
+
+
+@app.post("/api/thermostat")
+def thermostat_sent():
+    # The connection's own address: no proxy is in front, so no header about it is believed.
+    if not ecobee.PUSH_FROM or request.remote_addr != ecobee.PUSH_FROM:
+        return jsonify(error="Readings are not accepted from this address"), 403
+    # Another web page cannot send this type without a CORS preflight, which we never approve.
+    if not request.is_json:
+        return jsonify(error="Send the reading as application/json"), 400
+    if (request.content_length or 0) > ecobee.PUSH_BYTES:
+        return jsonify(error="Not a reading: too long"), 400
+    try:
+        reading = ecobee.parse_push(request.get_data())
+    except ValueError as exc:
+        return jsonify(error=f"Not a reading: {exc}"), 400
+    ecobee.THERMOSTAT.push(reading)
+    return jsonify(ok=True)
 
 
 @app.errorhandler(radar.RadarError)

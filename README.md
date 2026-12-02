@@ -231,6 +231,19 @@ and copy the file to the Pi, owned by `framedrive`, mode 600. It holds the
 keys that let the Pi into the thermostat, so it never goes in this folder. A
 thermostat that is already in Apple's Home app has to be removed from it first.
 
+Or let another computer read the thermostat and send the readings here, with no
+pairing on the Pi: put that computer's address in `FRAMEDRIVE_THERMOSTAT_FROM`,
+and have it POST JSON (`Content-Type: application/json`) to `/api/thermostat`
+about once a minute and whenever something changes. Nothing is accepted from any
+other address. The fields, any of them null or left out as long as there is a
+`temp` or a `state`: `temp`, `target`, `heat_at`, `cool_at`, `humidity`, `state`
+(`idle`, `heating`, `cooling`), `mode` (`off`, `heat`, `cool`, `auto`), `units`
+(`C`, `F`), `comfort`, `message`, `occupied`, and `rooms`, a list of `name`,
+`temp`, `occupied`, `battery_low`. The time is stamped on arrival; after 10
+minutes without one, a reading is no longer shown. While readings are arriving,
+the Pi does not ask the thermostat itself; if it is paired and they stop, it
+starts again. If FrameDrive has a password, the sender has to give it.
+
 ## Traffic
 
 How fast the roads are moving, on FrameDrive's own map at three scales:
@@ -516,6 +529,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_SMITHSONIAN_KEY` | Optional free api.data.gov key for the Smithsonian in [Explore](#explore-finding-pictures-online). Empty: a shared demo key, a few searches an hour. |
 | `FRAMEDRIVE_TOMTOM_KEY`, `FRAMEDRIVE_TRAFFIC_PLACE` | A TomTom key for the [Traffic](#traffic) colours, and optionally the `latitude,longitude` its maps are centred on (the weather place if unset). |
 | `FRAMEDRIVE_PLANES`, `FRAMEDRIVE_PLANES_WIDTH_KM` | Where [Flights](#flights) come from: empty for the free public feeds, `off`, or another feed's address (with `{lat}`, `{lon}` and `{nm}` in it, or your own receiver's `aircraft.json`); and how many kilometres wide the map is (90). |
+| `FRAMEDRIVE_THERMOSTAT_FROM` | The one address that may send thermostat readings ([Inside](#inside-from-the-thermostat)); empty for none. |
 | `FRAMEDRIVE_CLOSURES`, `FRAMEDRIVE_CLOSURES_CREDIT` | The addresses of your city's [road closure](#road-closures) layers, separated by spaces, and the credit to print for them. Empty: no closures on the maps. |
 
 ## How it is put together

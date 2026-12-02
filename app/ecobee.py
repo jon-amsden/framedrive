@@ -6,9 +6,13 @@ controller. Pairing is done once and leaves a small file of keys in the data
 folder (thermostat-pairing.json, never in the repository); after that nothing
 leaves the house and no account is used. See the README for pairing.
 
+Or another computer in the house reads the thermostat and sends what it says
+here (FRAMEDRIVE_THERMOSTAT_FROM, its address; POST /api/thermostat). While
+readings are arriving the Pi does not ask the thermostat itself.
+
 Every figure shown is one the thermostat itself reports. The minutes of heating
 or cooling today are counted here from its own "heating now"/"cooling now"
-state, read every POLL seconds; they are not modelled from temperatures.
+state, read every POLL seconds or sent here; they are not modelled from temperatures.
 """
 
 import json
@@ -29,10 +33,14 @@ from cryptography.hazmat.primitives import serialization
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
 PAIRING = DATA / "thermostat-pairing.json"
 LOG = DATA / "thermostat.csv"
-ENABLED = PAIRING.exists()
+PUSH_FROM = (os.environ.get("FRAMEDRIVE_THERMOSTAT_FROM") or "").strip()  # who may send readings
+ENABLED = PAIRING.exists() or bool(PUSH_FROM)
 POLL = 30  # seconds between readings
 KEEP_DAYS = 7  # days of one-a-minute lines kept on the SD card
 TIMEOUT = 8
+FRESH = 10 * 60  # seconds after which a reading is no longer the current one
+PUSH_GAP = 3 * 60  # longest gap between sent readings (about one a minute) still counted as watched
+PUSH_BYTES = 16 * 1024  # a sent reading is far smaller
 
 # HomeKit's short type numbers (the full ones end in -0000-1000-8000-0026BB765291)
 T_THERMOSTAT, T_TEMP_SENSOR, T_OCCUPANCY, T_HUMIDITY_SENSOR, T_AIR = 0x4A, 0x8A, 0x86, 0x82, 0x8D
@@ -314,6 +322,77 @@ def load_pairing():
     return data
 
 
+def _number(value, low, high):
+    if value is None:
+        return None
+    # (not a bool, and the comparison also refuses NaN)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise ValueError
+    return value
+
+
+def _word(value, allowed):
+    if value is not None and (not isinstance(value, str) or value not in allowed):
+        raise ValueError
+    return value
+
+
+def _text(value, longest):
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > longest:
+        raise ValueError
+    return value.strip() or None
+
+
+def _flag(value):
+    if value is not None and not isinstance(value, bool):
+        raise ValueError
+    return value
+
+
+def parse_push(body):
+    """A reading another computer sent (JSON bytes), as _read makes them; ValueError if it is not one."""
+    if len(body) > PUSH_BYTES:
+        raise ValueError("too long")
+    try:
+        sent = json.loads(body)
+    except RecursionError:
+        raise ValueError("not JSON") from None
+    if not isinstance(sent, dict):
+        raise ValueError("not an object")
+
+    def field(name, check, *args):
+        try:
+            return check(sent.get(name), *args)
+        except ValueError:
+            raise ValueError(f"bad {name}") from None
+
+    def room_list(value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or len(value) > 20 or not all(isinstance(r, dict) for r in value):
+            raise ValueError
+        return [{"name": _text(r.get("name"), 60) or "Sensor",
+                 "temp": _number(r.get("temp"), -60, 150),
+                 "occupied": _flag(r.get("occupied")),
+                 "battery_low": bool(_flag(r.get("battery_low")))} for r in value]
+
+    reading = {
+        "temp": field("temp", _number, -60, 150), "target": field("target", _number, -60, 150),
+        "heat_at": field("heat_at", _number, -60, 150), "cool_at": field("cool_at", _number, -60, 150),
+        "humidity": field("humidity", _number, 0, 100),
+        "state": field("state", _word, STATES.values()), "mode": field("mode", _word, MODES.values()),
+        "units": field("units", _word, ("C", "F")),
+        "comfort": field("comfort", _text, 60), "message": field("message", _text, 500),
+        "occupied": field("occupied", _flag), "rooms": field("rooms", room_list),
+    }
+    # An empty one says nothing about the house, and would stop the Pi asking for itself.
+    if reading["temp"] is None and reading["state"] is None:
+        raise ValueError("neither temp nor state")
+    return {"at": time.time(), **reading}
+
+
 def _midnight(when):
     t = time.localtime(when)
     return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -325,6 +404,9 @@ class Thermostat:
         self.reading = None  # the latest reading, as the page gets it
         self.error = "Waiting for the thermostat's first reading."
         self.minutes = []  # (when, heating s, cooling s, s the thermostat was being read) one a minute, a week back
+        self.pending = [0.0, 0.0, 0.0]  # heating, cooling and watched seconds of the minute under way
+        self.last = None  # (when, state) of the reading before
+        self.pushed_at = 0.0  # when a reading was last sent here
         self.started = False
 
     def start(self):
@@ -423,72 +505,103 @@ class Thermostat:
             } for r in wanted["rooms"]],
         }
 
+    def push(self, reading):
+        """A reading sent here (from parse_push): it is the current one now."""
+        with self.lock:
+            self.reading, self.error = reading, None
+            self.pushed_at = reading["at"]
+            self._count(reading["at"], reading["state"], PUSH_GAP)
+
+    def _being_sent(self):
+        return time.time() - self.pushed_at <= FRESH
+
+    def _count(self, now, state, longest):
+        """Count the time since the last reading, spent in the state that one gave (lock held)."""
+        if state and self.last and now - self.last[0] <= longest:
+            self.pending[2] += now - self.last[0]
+            if self.last[1] == "heating":
+                self.pending[0] += now - self.last[0]
+            elif self.last[1] == "cooling":
+                self.pending[1] += now - self.last[0]
+        self.last = (now, state) if state else None
+
     def _watch(self):
         session = wanted = None
         address = port = None
-        pending, minute_edge, last = [0.0, 0.0, 0.0], None, None
+        minute_edge = None
         while True:
-            try:
-                if session is None:
-                    pairing = load_pairing()
-                    address = address or pairing.get("AccessoryIP")
-                    port = port or pairing.get("AccessoryPort")
-                    try:
-                        session = Session(pairing, address, port)
-                    except (OSError, ThermostatError):
-                        found = find(pairing["AccessoryPairingID"], hint=address)
-                        if not found:
-                            raise ThermostatError("Cannot find the thermostat on the network.")
-                        address, port = found
-                        session = Session(pairing, address, port)
-                    wanted = self._map(session.get("/accessories"))
-                reading = self._read(session, wanted)
-                with self.lock:
-                    self.reading, self.error = reading, None
-            except Exception as exc:  # any failure: say so, start a new connection next time
+            with self.lock:
+                asking = not self._being_sent() and PAIRING.exists()
+            if not asking:
                 if session:
                     session.close()
                 session = None
                 with self.lock:
-                    self.error = str(exc) if isinstance(exc, ThermostatError) else \
-                        f"Could not read the thermostat ({exc.__class__.__name__})."
-                    if self.reading and time.time() - self.reading["at"] > 10 * 60:
-                        self.reading = None
-                reading = None
+                    if not self._being_sent():
+                        self.reading = self.last = None
+                        if self.pushed_at:
+                            self.error = "No reading of the thermostat has arrived lately."
+            else:
+                try:
+                    if session is None:
+                        pairing = load_pairing()
+                        address = address or pairing.get("AccessoryIP")
+                        port = port or pairing.get("AccessoryPort")
+                        try:
+                            session = Session(pairing, address, port)
+                        except (OSError, ThermostatError):
+                            found = find(pairing["AccessoryPairingID"], hint=address)
+                            if not found:
+                                raise ThermostatError("Cannot find the thermostat on the network.")
+                            address, port = found
+                            session = Session(pairing, address, port)
+                        wanted = self._map(session.get("/accessories"))
+                    reading = self._read(session, wanted)
+                    with self.lock:
+                        if not self._being_sent():  # (one may have arrived in the meantime)
+                            self.reading, self.error = reading, None
+                            self._count(time.time(), reading["state"] or "unknown", 3 * POLL)
+                except Exception as exc:  # any failure: say so, start a new connection next time
+                    if session:
+                        session.close()
+                    session = None
+                    with self.lock:
+                        if not self._being_sent():
+                            self.error = str(exc) if isinstance(exc, ThermostatError) else \
+                                f"Could not read the thermostat ({exc.__class__.__name__})."
+                            self.last = None
+                            if self.reading and time.time() - self.reading["at"] > FRESH:
+                                self.reading = None
 
-            # Count the time spent heating or cooling, from the thermostat's own state.
+            # A line a minute of the time spent heating or cooling.
             now = time.time()
-            if reading and last and now - last[0] <= 3 * POLL:
-                pending[2] += now - last[0]
-                if last[1] == "heating":
-                    pending[0] += now - last[0]
-                elif last[1] == "cooling":
-                    pending[1] += now - last[0]
-            last = (now, reading["state"]) if reading else None
             if minute_edge is None:
                 minute_edge = now + 60
             if now >= minute_edge:
-                row = (now, pending[0], pending[1], pending[2])
-                r = self.reading or {}
-                line = ",".join([f"{now:.0f}", *("" if r.get(k) is None else f"{r[k]:.1f}"
-                                                  for k in ("temp", "target", "humidity")),
-                                 f"{pending[0]:.0f}", f"{pending[1]:.0f}", f"{pending[2]:.0f}"]) + "\n"
                 with self.lock:
-                    self.minutes.append(row)
+                    pending, self.pending = self.pending, [0.0, 0.0, 0.0]
+                    r = self.reading or {}
+                    self.minutes.append((now, *pending))
                     cutoff = now - KEEP_DAYS * 86400
                     if self.minutes[0][0] < cutoff - 3600:
                         self.minutes = [m for m in self.minutes if m[0] >= cutoff]
+                line = ",".join([f"{now:.0f}", *("" if r.get(k) is None else f"{r[k]:.1f}"
+                                                  for k in ("temp", "target", "humidity")),
+                                 f"{pending[0]:.0f}", f"{pending[1]:.0f}", f"{pending[2]:.0f}"]) + "\n"
                 try:
                     with LOG.open("a") as f:
                         f.write(line)
                 except OSError:
                     pass
-                pending, minute_edge = [0.0, 0.0, 0.0], now + 60
+                minute_edge = now + 60
             time.sleep(POLL)
 
     def report(self):
         with self.lock:
             reading, error, minutes = self.reading, self.error, list(self.minutes)
+        if reading and time.time() - reading["at"] > FRESH:
+            reading = None
+            error = error or "No reading of the thermostat has arrived lately."
         if not reading:
             raise ThermostatError(error or "No reading from the thermostat yet.")
         midnight = _midnight(time.time())
