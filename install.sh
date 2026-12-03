@@ -16,7 +16,7 @@ MODEL="$(tr -d '\0' </proc/device-tree/model 2>/dev/null || echo unknown)"
 say "Detected: $MODEL"
 
 # --- Packages ----------------------------------------------------------------
-PACKAGES=(python3-flask python3-pil python3-waitress python3-cryptography python3-skyfield)
+PACKAGES=(python3-flask python3-pil python3-waitress python3-skyfield)
 export DEBIAN_FRONTEND=noninteractive
 # Wait rather than fail if the system is busy with its own package work (common
 # in the first minutes after a fresh install boots).

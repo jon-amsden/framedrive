@@ -825,7 +825,7 @@ async function loadWeather() {
   if (live("weather")) weatherTimer = setTimeout(loadWeather, WEATHER_EVERY);
 }
 
-// Inside, from the thermostat: only what it reports, read every 30 seconds by the Pi or sent to it.
+// Inside, from the thermostat: only what it reports, as another computer sends it to the Pi.
 const INDOOR_EVERY = 30000;
 let indoorTimer = null;
 

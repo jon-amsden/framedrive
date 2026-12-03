@@ -207,42 +207,26 @@ them off.
 
 ### Inside, from the thermostat
 
-With a HomeKit thermostat on the same network (tested with an ecobee Smart
-Thermostat Premium), a card at the end of the week shows the temperature it
-reads, what it is set to, whether it is heating or cooling right now, humidity,
-each remote sensor's temperature and whether someone is in that room, and how
-long the heat (or cooling) has been on today. The Pi reads the thermostat
-directly every 30 seconds, as a HomeKit controller: no account, nothing leaves
-the house. The minutes on are counted from the thermostat's own "heating now"
-state; after a restart the card says from when it has been counting.
+A card at the end of the week shows what the house's thermostat reports: the
+temperature it reads, what it is set to, whether it is heating or cooling right
+now, humidity, each remote sensor's temperature and whether someone is in that
+room, and how long the heat (or cooling) has been on today. The minutes on are
+counted from the thermostat's own "heating now" state; after a restart the card
+says from when it has been counting.
 
-It is on once `/var/lib/framedrive/thermostat-pairing.json` exists. To pair,
-turn on HomeKit pairing on the thermostat (ecobee: Menu > Settings > HomeKit;
-use the code on the screen, not the sticker), then on any computer on the
-network:
-
-```sh
-python3 -m venv hk && hk/bin/pip install aiohomekit
-hk/bin/python -m aiohomekit discover            # note the thermostat's id
-hk/bin/python -m aiohomekit -f thermostat-pairing.json pair -a thermostat -d <id> -p 123-45-678
-```
-
-and copy the file to the Pi, owned by `framedrive`, mode 600. It holds the
-keys that let the Pi into the thermostat, so it never goes in this folder. A
-thermostat that is already in Apple's Home app has to be removed from it first.
-
-Or let another computer read the thermostat and send the readings here, with no
-pairing on the Pi: put that computer's address in `FRAMEDRIVE_THERMOSTAT_FROM`,
-and have it POST JSON (`Content-Type: application/json`) to `/api/thermostat`
-about once a minute and whenever something changes. Nothing is accepted from any
-other address. The fields, any of them null or left out as long as there is a
-`temp` or a `state`: `temp`, `target`, `heat_at`, `cool_at`, `humidity`, `state`
-(`idle`, `heating`, `cooling`), `mode` (`off`, `heat`, `cool`, `auto`), `units`
-(`C`, `F`), `comfort`, `message`, `occupied`, and `rooms`, a list of `name`,
-`temp`, `occupied`, `battery_low`. The time is stamped on arrival; after 10
-minutes without one, a reading is no longer shown. While readings are arriving,
-the Pi does not ask the thermostat itself; if it is paired and they stop, it
-starts again. If FrameDrive has a password, the sender has to give it.
+The Pi does not talk to the thermostat. Another computer in the house that
+does (a Home Assistant server, say) sends the readings here: put its address in
+`FRAMEDRIVE_THERMOSTAT_FROM`, and have it POST JSON (`Content-Type:
+application/json`) to `/api/thermostat` about once a minute and whenever
+something changes. Nothing is accepted from any other address. The fields, any
+of them null or left out as long as there is a `temp` or a `state`: `temp`,
+`target`, `heat_at`, `cool_at`, `humidity`, `state` (`idle`, `heating`,
+`cooling`), `mode` (`off`, `heat`, `cool`, `auto`), `units` (`C`, `F`),
+`comfort`, `message`, `occupied`, and `rooms`, a list of `name`, `temp`,
+`occupied`, `battery_low`. The time is stamped on arrival; after 10 minutes
+without one, a reading is no longer shown. If FrameDrive has a password, the
+sender has to give it. `GET /api/thermostat` gives the latest reading back, with
+today's minutes.
 
 ## Traffic
 
@@ -542,7 +526,7 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `buses.py`, `transit.py` | | Fetch the timetable and live feeds, draw the bus map |
 | `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |
 | `traffic.py`, `closures.py` | | Draw the traffic maps, fetch TomTom's traffic tiles and the city's road closures for them |
-| `ecobee.py` | | Read the thermostat over HomeKit, count today's heating and cooling |
+| `ecobee.py` | | Take the thermostat readings sent to the Pi, count today's heating and cooling |
 | `health.py` | | Read the Pi's own sensors and Wi-Fi signal and keep their history in `health.csv` |
 | `places.py` | | Your places and their hours, in `places.json` in the data folder |
 | `planes.py` | | Fetch the planes around home and who they are, draw their map |
