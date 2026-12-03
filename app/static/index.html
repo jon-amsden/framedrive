@@ -102,6 +102,10 @@
       <span class="note">Browse</span>
       <div id="feeds" class="chips" role="radiogroup" aria-label="Feed to browse"></div>
     </div>
+    <div id="into-row" class="feeds" hidden>
+      <span class="note">Add to</span>
+      <div id="into-chips" class="chips" role="radiogroup" aria-label="Collection that added pictures go into"></div>
+    </div>
     <form id="search-form" class="search">
       <input id="q" type="search" placeholder="Search for an artist, a place, a subject" autocomplete="off" aria-label="Search">
       <button class="primary">Search</button>
@@ -317,7 +321,7 @@
       <h2 id="viewer-title"></h2>
       <p id="viewer-meta" class="note"></p>
       <div id="viewer-albums" class="viewer-albums" hidden>
-        <span class="note">In collections</span>
+        <span id="viewer-albums-label" class="note">In collections</span>
         <div id="viewer-album-chips" class="chips"></div>
       </div>
       <div class="viewer-actions">

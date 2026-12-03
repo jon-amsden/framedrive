@@ -108,6 +108,7 @@ function renderStatus() {
 
 function renderGrid() {
   renderAlbums();
+  renderInto();
   const photos = shownPhotos();
   // Rebuild only when the list itself changed, so polling doesn't cause flicker.
   const chosen = chosenName();
@@ -282,7 +283,7 @@ async function changeAlbums(change) {
     state.collections = reply.collections;
     albumsKey = "";
     renderGrid();
-    if (viewer.mode === "library") paintViewerAlbums();
+    if (viewer.mode) paintViewerAlbums();
     refresh();
     return reply;
   } catch (error) {
@@ -381,21 +382,78 @@ $("take-out").addEventListener("click", async () => {
   }
 });
 
+// Explore adds pictures to the collection chosen in its "Add to" row; until
+// one is chosen, the one looked at in My art, or else the one on the TV.
+let exploreInto = recall("into") || "";
+let intoKey = "";
+const intoAlbum = () =>
+  state && state.collections && (albumById(exploreInto) || albumById(addingTo()) || albumOnTv());
+const albumLabel = (a) => (a.id === state.collections.on_tv ? `${a.name} (on the TV)` : a.name);
+
+// One radio button per collection; the one pictures will be added to is checked.
+function intoChips() {
+  const into = intoAlbum();
+  return albumList().map((a) => {
+    const button = chip(albumLabel(a), () => chooseInto(a.id));
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(!!into && a.id === into.id));
+    return button;
+  });
+}
+
+function chooseInto(id) {
+  exploreInto = id;
+  remember("into", id);
+  intoKey = "";
+  renderInto();
+  if (viewer.mode === "explore") {
+    paintViewerAlbums();
+    paintViewer();
+  }
+  for (const tile of $("results").children) {
+    const item = explore.items.find((i) => itemKey(i) === tile.dataset.key);
+    if (item) paintStatus(tile, item);
+  }
+}
+
+function renderInto() {
+  const into = intoAlbum();
+  $("into-row").hidden = !into || !!state.collections.error;
+  if ($("into-row").hidden) return;
+  const key = JSON.stringify([into.id, state.collections.on_tv, albumList().map((a) => [a.id, a.name])]);
+  if (key === intoKey) return;
+  intoKey = key;
+  const focusedAt = [...$("into-chips").children].indexOf(document.activeElement);
+  $("into-chips").replaceChildren(...intoChips());
+  if (focusedAt >= 0) focusOn($("into-chips").children[Math.min(focusedAt, $("into-chips").children.length - 1)]);
+}
+
 // In a picture's own screen: which collections it is in, one button each.
+// A picture from Explore not yet added shows instead where it will go.
 function paintViewerAlbums() {
   const box = $("viewer-albums");
-  box.hidden = viewer.mode !== "library" || !albumList().length;
+  const name = viewer.mode === "library" ? viewer.name
+    : viewer.mode === "explore" ? explore.saved.get(itemKey(viewer.item)) : null;
+  const choosing = viewer.mode === "explore" && !name;
+  box.hidden = !viewer.mode || !albumList().length || (choosing && !!state.collections.error);
   if (box.hidden) return;
   const focusedAt = [...$("viewer-album-chips").children].indexOf(document.activeElement);
+  $("viewer-albums-label").textContent = choosing ? "Add to" : "In collections";
+  $("viewer-album-chips").setAttribute("role", choosing ? "radiogroup" : "group");
+  if (choosing) {
+    $("viewer-album-chips").replaceChildren(...intoChips());
+    if (focusedAt >= 0) focusOn($("viewer-album-chips").children[focusedAt]);
+    return;
+  }
   const onTvId = state.collections.on_tv;
   $("viewer-album-chips").replaceChildren(...albumList().map((a) => {
     const button = document.createElement("button");
     button.type = "button";
-    const inIt = a.photos.includes(viewer.name);
+    const inIt = a.photos.includes(name);
     button.setAttribute("aria-pressed", String(inIt));
     button.textContent = a.id === onTvId ? `${a.name} (on the TV)` : a.name;
     button.addEventListener("click", () =>
-      changeAlbums({ do: inIt ? "remove" : "add", id: a.id, names: [viewer.name] }));
+      changeAlbums({ do: inIt ? "remove" : "add", id: a.id, names: [name] }));
     return button;
   }));
   if (focusedAt >= 0) focusOn($("viewer-album-chips").children[focusedAt]);
@@ -2262,7 +2320,7 @@ function openViewer(item) {
   $("viewer-link").hidden = !item.page;
   $("viewer-link").textContent = source ? `View on ${source.name}` : "View source";
   $("viewer-delete").hidden = true;
-  $("viewer-albums").hidden = true;
+  paintViewerAlbums();
   $("viewer").showModal();
   showPicture(
     item.thumb, item.preview,
@@ -2317,12 +2375,14 @@ function paintViewer() {
   } else if (viewer.mode === "explore") {
     const progress = explore.status.get(itemKey(viewer.item));
     const failed = progress && progress !== "adding" && progress !== "added";
-    add.textContent = progress === "adding" ? "Adding…" : progress === "added" ? "Added" : failed ? "Try again" : "Add to my art";
+    const into = intoAlbum();
+    add.textContent = progress === "adding" ? "Adding…" : progress === "added" ? "Added"
+      : failed ? "Try again" : into ? `Add to ${into.name}` : "Add to my art";
     add.disabled = progress === "adding" || progress === "added";
     if (failed) status.className = "note problem";
     status.textContent =
       progress === "adding" ? "Downloading and converting on the Pi…"
-      : progress === "added" ? addedWhere()
+      : progress === "added" ? addedWhere(viewer.item)
       : failed ? progress : "";
   }
   // A button that has just been disabled cannot keep the highlight.
@@ -2331,8 +2391,8 @@ function paintViewer() {
   }
 }
 
-function addedWhere() {
-  const into = albumById(addingTo()) || albumOnTv();
+function addedWhere(item) {
+  const into = albumById(explore.into.get(itemKey(item)));
   if (!into) return "In My art.";
   return into.id === state.collections.on_tv
     ? `In ${into.name}, which is on the TV: it is sent there by itself.`
@@ -2420,6 +2480,8 @@ const explore = {
   feedsShown: "", // the collection whose feeds are on screen
   focusResults: false, // move the highlight to the first result when it arrives
   status: new Map(), // "source:id" -> "adding" | "added" | error text
+  into: new Map(), // "source:id" -> the collection it was added to
+  saved: new Map(), // "source:id" -> its name in the library, once added
 };
 const itemKey = (item) => `${item.source}:${item.id}`;
 
@@ -2660,9 +2722,10 @@ function paintStatus(tile, item) {
   add.textContent = status === "adding" ? "Adding…" : status === "added" ? "Added" : failed ? "Retry" : "Add";
   add.disabled = status === "adding" || status === "added";
   add.classList.toggle("done", status === "added");
-  add.setAttribute("aria-label", `${add.textContent}: ${item.title}`);
+  const into = albumById(explore.into.get(itemKey(item))) || intoAlbum();
+  add.setAttribute("aria-label", `${add.textContent}${into ? ` to ${into.name}` : ""}: ${item.title}`);
   tile.querySelector(".badge").textContent =
-    status === "adding" ? "Adding…" : status === "added" ? "✓ In My art" : "";
+    status === "adding" ? "Adding…" : status === "added" ? `✓ In ${into ? into.name : "My art"}` : "";
   tile.querySelector(".problem").textContent = failed ? status : "";
 }
 
@@ -2679,13 +2742,17 @@ let importQueue = Promise.resolve();
 function addPicture(item, framing) {
   const current = explore.status.get(itemKey(item));
   if (current === "adding" || current === "added") return;
+  const into = intoAlbum();
+  const collection = into ? into.id : "";
+  explore.into.set(itemKey(item), collection);
   setStatus(item, "adding");
-  const collection = addingTo();
   importQueue = importQueue.then(async () => {
     try {
-      await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing, collection });
+      const saved = await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing, collection });
+      explore.saved.set(itemKey(item), saved.name);
+      await refresh(); // so the picture's collections are known before they are shown
       setStatus(item, "added");
-      refresh();
+      if (viewer.mode === "explore" && itemKey(viewer.item) === itemKey(item)) paintViewerAlbums();
     } catch (error) {
       setStatus(item, error.message);
     }
