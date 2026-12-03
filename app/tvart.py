@@ -88,6 +88,7 @@ class TV:
         self.wake = threading.Event()
         self.state = {"on_tv": {}, "earlier": {}, "top": 0}
         self.power = "unknown"
+        self.looked = None  # when power was last read (Unix time)
         self.art_mode = False
         self.showing = ""
         self.busy = ""  # what the worker is doing, for the page
@@ -180,6 +181,32 @@ class TV:
                     "art_mode": self.art_mode, "showing": self.showing,
                     # every picture sent takes a new number; sending stops at HIGHEST_NUMBER
                     "numbers_left": max(0, HIGHEST_NUMBER - (self.state.get("top") or 0))}
+
+    def now(self):
+        """What the TV is doing, for other computers (GET /api/tv), as of the last look
+        (every LOOK_EVERY seconds). mode: off, art (Art Mode), pi (this Pi's page on
+        screen), watching (anything else: apps, inputs, broadcast) or unknown."""
+        try:
+            pi_page = json.loads(REMOTE_STATE.read_text())["showing"] is True
+        except (OSError, ValueError, KeyError, TypeError):
+            pi_page = False
+        with self.lock:
+            power, art, looked = self.power, self.art_mode, self.looked
+            names = {v["id"]: k for k, v in self.state.get("on_tv", {}).items()}
+            picture = names.get(self.showing)
+        if not ADDRESS or power == "unknown":
+            mode = "unknown"
+        elif power != "on":
+            mode = "off"
+        elif pi_page:
+            mode = "pi"
+        else:
+            mode = "art" if art else "watching"
+        if mode != "art":
+            picture = None
+        title = re.sub(r"-[0-9a-f]{8}\.\w+$", "", picture).replace("-", " ") if picture else None
+        return {"mode": mode, "on": mode in ("art", "pi", "watching"), "art_mode": mode == "art",
+                "picture": picture, "title": title, "looked": looked}
 
     # --- talking to the TV
 
@@ -291,7 +318,7 @@ class TV:
         except (OSError, ValueError):
             power = "unreachable"
         with self.lock:
-            self.power = power
+            self.power, self.looked = power, time.time()
         if power != "on":
             return
         if not add and not remove:

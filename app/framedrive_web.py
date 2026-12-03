@@ -847,6 +847,12 @@ def pi_health():
     return jsonify(health.HEALTH.report(hours))
 
 
+@app.get("/api/tv")
+def tv_now():
+    """What the TV is doing (off, Art Mode, the Pi's page, watching), for Home Assistant."""
+    return jsonify(tvart.TELEVISION.now())
+
+
 @app.post("/api/power")
 def power():
     """Ask the root helper to shut the Pi down or restart it."""

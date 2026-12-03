@@ -247,6 +247,16 @@ without one, a reading is no longer shown. If FrameDrive has a password, the
 sender has to give it. `GET /api/thermostat` gives the latest reading back, with
 today's minutes.
 
+## What the TV is doing, for other computers
+
+`GET /api/tv` says what the TV is doing, as of the Pi's last look (every 20
+seconds): `mode` is `off`, `art` (Art Mode), `pi` (this page on screen),
+`watching` (anything else: an app, another input) or `unknown`; `on` and
+`art_mode` say the same as yes/no; `picture` and `title` name the FrameDrive
+picture on screen in Art Mode (null for the TV's own art); `looked` is when (Unix
+time). Nothing on the TV has to be paired or switched on for this: the Pi
+already watches the TV to keep its pictures in step. Home Assistant reads it.
+
 ## Traffic
 
 How fast the roads are moving, on FrameDrive's own map at three scales:
