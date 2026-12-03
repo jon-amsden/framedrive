@@ -1630,12 +1630,12 @@ let placesTimer = null;
 let placesEdited = false;
 
 function paintPlaces(list) {
-  $("places-note").textContent = list.length
-    ? (tv ? "Press OK on a place to look it up, which shows how busy it is right now. Return comes back here."
-          : "Choose a place to look it up, which shows how busy it is right now.")
-    : "No places yet.";
+  $("places-note").textContent = list.length ? "" : "No places yet.";
   const focusedAt = [...$("places-grid").children].indexOf(document.activeElement);
-  $("places-grid").replaceChildren(...list.map((place) => {
+  // Open ones first, then closed, then those whose hours are not known; by name within each.
+  const rank = (place) => (place.open === true ? 0 : place.open === false ? 1 : 2);
+  const shown = [...list].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  $("places-grid").replaceChildren(...shown.map((place) => {
     const card = document.createElement("button");
     card.type = "button";
     card.className = `place ${place.open === true ? "open" : place.open === false ? "shut" : "unknown"}`;
@@ -1657,11 +1657,8 @@ function paintPlaces(list) {
     card.title = [place.name, place.where].filter(Boolean).join(", ");
     card.append(head, line);
     if (today.textContent) card.append(today);
-    card.addEventListener("click", () => {
-      // On the TV there is one window: go there, and the remote's Return comes back.
-      if (tv) location.href = place.link;
-      else window.open(place.link, "_blank", "noopener");
-    });
+    card.dataset.key = placeKey(place);
+    card.addEventListener("click", () => openPlace(place));
     return card;
   }));
   if (focusedAt >= 0 && $("places-grid").children[focusedAt]) focusOn($("places-grid").children[focusedAt]);
@@ -1747,13 +1744,100 @@ async function addPlace(words = "") {
     const reply = await postJson("/api/places/add", choice);
     placesEdited = false;
     paintPlaces(reply.places);
-    focusOn($("places-grid").lastElementChild || $("places-add"));
+    // The new one, wherever it sorted to.
+    const at = [...$("places-grid").children].find((card) => card.querySelector("b").textContent === choice.name);
+    if (at) at.click(); // its box, with the hours just found
+    focusOn(at || $("places-add"));
   } catch (error) {
     await tell(error.message);
     focusOn($("places-add"));
   }
 }
 $("places-add").addEventListener("click", () => addPlace());
+
+// A place's own box: its week, and what can be done with it.
+const placeKey = (place) => `${place.name}|${place.find || ""}`;
+const placeOpts = { place: null, busy: false };
+function openPlace(place) {
+  placeOpts.place = place;
+  $("place-opts-status").textContent = "";
+  paintPlaceOpts();
+  $("place-opts").showModal();
+  focusOn(place.can_refresh ? $("place-opts-refresh") : $("place-opts-close"));
+}
+function paintPlaceOpts() {
+  const place = placeOpts.place;
+  $("place-opts-name").textContent = place.name;
+  $("place-opts-where").textContent = place.address || place.where || "";
+  $("place-opts-where").hidden = !$("place-opts-where").textContent;
+  $("place-opts-line").textContent = place.line;
+  const today = (new Date().getDay() + 6) % 7; // Monday first, as the Pi sends them
+  $("place-opts-week").replaceChildren(...(place.week || []).map(([day, hours], i) => {
+    const row = document.createElement("tr");
+    if (i === today) row.className = "today";
+    for (const text of [day, hours]) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      row.append(cell);
+    }
+    return row;
+  }));
+  $("place-opts-checked").textContent = place.checked ? `Hours checked ${place.checked}` : "";
+  $("place-opts-checked").hidden = !place.checked;
+  $("place-opts-refresh").hidden = !place.can_refresh;
+  $("place-opts-refresh").disabled = placeOpts.busy;
+  $("place-opts-refresh").textContent = placeOpts.busy ? "Asking Google…" : "Refresh hours";
+  $("place-opts-remove").disabled = placeOpts.busy;
+}
+async function placeChange(path) {
+  const place = placeOpts.place;
+  const reply = await postJson(path, { name: place.name, find: place.find || "" });
+  placesEdited = false;
+  paintPlaces(reply.places);
+  return reply.places.find((p) => placeKey(p) === placeKey(place)) || null;
+}
+$("place-opts-refresh").addEventListener("click", async () => {
+  placeOpts.busy = true;
+  paintPlaceOpts();
+  try {
+    const fresh = await placeChange("/api/places/refresh");
+    if (fresh) placeOpts.place = fresh;
+    $("place-opts-status").textContent = "Hours checked just now.";
+  } catch (error) {
+    $("place-opts-status").textContent = error.message;
+  }
+  placeOpts.busy = false;
+  if ($("place-opts").open) {
+    paintPlaceOpts();
+    focusOn($("place-opts-refresh"));
+  }
+});
+$("place-opts-web").addEventListener("click", () => {
+  const link = placeOpts.place.link;
+  // On the TV there is one window: go there, and the remote's Return comes back.
+  if (tv) location.href = link;
+  else window.open(link, "_blank", "noopener");
+});
+$("place-opts-remove").addEventListener("click", async () => {
+  const place = placeOpts.place;
+  $("place-opts").close();
+  if (!(await ask(`Remove ${place.name} from your places?`, "Remove", { danger: true }))) {
+    openPlace(place);
+    return;
+  }
+  placeOpts.place = place;
+  try {
+    await placeChange("/api/places/remove");
+    focusOn($("places-grid").firstElementChild || $("places-add"));
+  } catch (error) {
+    await tell(error.message);
+  }
+});
+$("place-opts-close").addEventListener("click", () => $("place-opts").close());
+$("place-opts").addEventListener("close", () => {
+  const card = placeOpts.place && [...$("places-grid").children].find((c) => c.dataset.key === placeKey(placeOpts.place));
+  if (card && !$("ask").open) focusOn(card);
+});
 $("places-save").addEventListener("click", async () => {
   const today = new Date().toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
   const list = $("places-text").value.split("\n").map((row) => row.split("|").map((part) => part.trim()))
@@ -3242,6 +3326,8 @@ function goBack() {
     if (picker.on) setPicking(false);
     else if (moving) setMoving(false);
     else $("viewer").close();
+  } else if ($("place-opts").open) {
+    $("place-opts").close();
   } else if (!$("keyboard").hidden) {
     hideKeys();
     focusOn(keyboard.input);

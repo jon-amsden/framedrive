@@ -745,6 +745,15 @@ html[data-tv] .charts .chart-card { margin: 0; }
 #places-grid .place.open .line::before { background: var(--good); }
 #places-grid .place.shut .line::before { background: var(--danger); transform: rotate(45deg) scale(0.85); }
 #places-grid .place small { color: var(--muted); }
+.place-opts h2 { margin: 0 0 0.2rem; font-size: 1.3rem; }
+.place-opts .note { margin: 0 0 0.6rem; }
+.place-opts .line { margin: 0 0 0.6rem; font-size: 1.05rem; }
+.place-opts .week { border-collapse: collapse; margin: 0 0 0.6rem; }
+.place-opts .week td { padding: 0.1rem 1.2rem 0.1rem 0; }
+.place-opts .week tr.today { font-weight: 650; color: var(--accent); }
+.place-opts .row { flex-wrap: wrap; }
+#place-opts-status:empty { display: none; }
+html[data-tv] #place-opts { width: 44rem; }
 .pick-list { display: grid; gap: 0.4rem; margin: 0 0 1.1rem; max-height: 60vh; overflow: auto; }
 .pick-list button { display: grid; gap: 0.1rem; text-align: left; padding: 0.5rem 0.8rem; }
 .pick-list button small { color: var(--muted); font-weight: 400; }

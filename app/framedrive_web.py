@@ -850,6 +850,20 @@ def places_add():
     return jsonify(places=places.board(), google=places.google_state())
 
 
+@app.post("/api/places/remove")
+def places_remove():
+    body = request.get_json(silent=True) or {}
+    places.remove(str(body.get("name") or ""), str(body.get("find") or ""))
+    return jsonify(places=places.board(), google=places.google_state())
+
+
+@app.post("/api/places/refresh")
+def places_refresh():
+    body = request.get_json(silent=True) or {}
+    places.refresh(str(body.get("name") or ""), str(body.get("find") or ""))
+    return jsonify(places=places.board(), google=places.google_state())
+
+
 @app.errorhandler(places.PlaceError)
 def place_refused(exc):
     return jsonify(error=str(exc)), 400

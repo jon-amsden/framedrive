@@ -50,7 +50,7 @@ TOKEN = re.compile(
     r"|(?P<sep>[;\n])"
 )
 _lock = threading.Lock()
-_wake = threading.Event()  # a place was added: look up its hours now, not in ten minutes
+_round_lock = threading.Lock()  # one round of Google lookups at a time
 
 
 class PlaceError(Exception):
@@ -233,7 +233,37 @@ def add(name, address=""):
     if any(p["name"].lower() == name.lower() and (p.get("find") or "").lower() == find.lower() for p in current):
         raise PlaceError(f"{name} is already in your places")
     save(current + [{"name": name, "hours": "", "find": find, "checked": ""}])
-    _wake.set()
+    # Its hours now, so the page shows them straight away.
+    if GOOGLE_KEY and _google["started"]:
+        _google_pass()
+
+
+def remove(name, find=""):
+    """Take a place off the list (the one with this name and these search words)."""
+    current = load()
+    kept = [p for p in current if not (p["name"] == name and (p.get("find") or "") == (find or ""))]
+    if len(kept) == len(current):
+        raise PlaceError(f"{name} is not in your places")
+    save(kept)
+
+
+def refresh(name, find=""):
+    """Ask Google again for one place's hours, now."""
+    place = next((p for p in load() if p["name"] == name and (p.get("find") or "") == (find or "")), None)
+    if place is None:
+        raise PlaceError(f"{name} is not in your places")
+    key = _google_key(place)
+    if not GOOGLE_KEY or key.startswith(("http://", "https://")):
+        raise PlaceError("These hours are the ones typed in: there is nothing to ask")
+    if _google["calls"] >= GOOGLE_MONTHLY:
+        raise PlaceError(f"This month's {GOOGLE_MONTHLY} free lookups are used")
+    entry = _google["places"].setdefault(key, {})
+    entry["at"] = 0
+    if not entry.get("id"):
+        entry["searched"] = 0
+    _google_pass()
+    if not entry.get("id"):
+        raise PlaceError("Google could not find this place")
 
 
 def link(place):
@@ -309,13 +339,9 @@ def _google_round():
     _google["problem"] = _google["problem"] if _google["calls"] >= GOOGLE_MONTHLY else ""
 
 
-def _google_watch():
-    try:
-        saved = json.loads(GOOGLE_FILE.read_text())
-        _google.update({k: saved[k] for k in ("month", "calls", "searches", "places") if k in saved})
-    except (OSError, ValueError):
-        pass
-    while True:
+def _google_pass():
+    """One round of lookups, with what went wrong kept for the page, then saved."""
+    with _round_lock:
         try:
             _google_round()
         except urllib.error.HTTPError as exc:
@@ -334,8 +360,17 @@ def _google_watch():
             os.replace(tmp, GOOGLE_FILE)
         except OSError:
             pass
-        _wake.wait(600)
-        _wake.clear()
+
+
+def _google_watch():
+    try:
+        saved = json.loads(GOOGLE_FILE.read_text())
+        _google.update({k: saved[k] for k in ("month", "calls", "searches", "places") if k in saved})
+    except (OSError, ValueError):
+        pass
+    while True:
+        _google_pass()
+        time.sleep(600)
 
 
 def start():
@@ -366,6 +401,10 @@ def board(now=None):
         is_open, line, today = status(week, now)
         if week is None and place.get("hours"):
             line = "Hours not understood"
+        days = [[DAY_NAMES[d], " and ".join(f"{clock(a)} – {clock(b)}" for a, b in week.get(d, [])) or "Closed"]
+                for d in range(7)] if week is not None else []
         rows.append({**place, "open": is_open, "line": line, "today": today, "link": link(place),
-                     "checked": checked, "where": where})
+                     "checked": checked, "where": where, "week": days,
+                     "address": (held or {}).get("address", "") if where else "",
+                     "can_refresh": bool(GOOGLE_KEY) and not _google_key(place).startswith(("http://", "https://"))})
     return rows
