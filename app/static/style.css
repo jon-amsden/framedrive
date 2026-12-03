@@ -734,9 +734,7 @@ html[data-tv] .charts .chart-card { margin: 0; }
   display: grid; gap: 0.2rem; align-content: start; text-align: left; padding: 0.65rem 0.9rem; min-width: 0;
   background: var(--panel); border: 1px solid var(--line); color: var(--text);
 }
-#places-grid .place .head { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
-#places-grid .place b { font-size: 1.15rem; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
-#places-grid .place .where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#places-grid .place b { font-size: 1.15rem; overflow-wrap: anywhere; }
 #places-grid .place .line { font-size: 1rem; }
 #places-grid .place .line::before {
   content: ""; display: inline-block; width: 0.6em; height: 0.6em;
@@ -747,6 +745,7 @@ html[data-tv] .charts .chart-card { margin: 0; }
 #places-grid .place small { color: var(--muted); }
 .place-opts h2 { margin: 0 0 0.2rem; font-size: 1.3rem; }
 .place-opts .note { margin: 0 0 0.6rem; }
+.place-opts #place-opts-where:has(+ #place-opts-phone:not([hidden])) { margin-bottom: 0.1rem; }
 .place-opts .line { margin: 0 0 0.6rem; font-size: 1.05rem; }
 .place-opts .week { border-collapse: collapse; margin: 0 0 0.6rem; }
 .place-opts .week td { padding: 0.1rem 1.2rem 0.1rem 0; }

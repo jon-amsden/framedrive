@@ -332,8 +332,8 @@ def _google_round():
                 continue
             _google["calls"] += 1
             details = _ask_google(f"{GOOGLE_API}/{entry['id']}",
-                                  "displayName,formattedAddress,regularOpeningHours,currentOpeningHours")
-            entry.update(at=now, address=details.get("formattedAddress", ""),
+                                  "displayName,formattedAddress,nationalPhoneNumber,regularOpeningHours,currentOpeningHours")
+            entry.update(at=now, address=details.get("formattedAddress", ""), phone=details.get("nationalPhoneNumber", ""),
                          name=(details.get("displayName") or {}).get("text", ""),
                          current=details.get("currentOpeningHours"), regular=details.get("regularOpeningHours"))
     _google["problem"] = _google["problem"] if _google["calls"] >= GOOGLE_MONTHLY else ""
@@ -406,5 +406,6 @@ def board(now=None):
         rows.append({**place, "open": is_open, "line": line, "today": today, "link": link(place),
                      "checked": checked, "where": where, "week": days,
                      "address": (held or {}).get("address", "") if where else "",
+                     "phone": (held or {}).get("phone", "") if where else "",
                      "can_refresh": bool(GOOGLE_KEY) and not _google_key(place).startswith(("http://", "https://"))})
     return rows

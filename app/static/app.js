@@ -1640,8 +1640,8 @@ for (const button of $("sky-when").querySelectorAll("button")) {
 }
 
 // ---------------------------------------------------------------------------
-// Places: open or closed by the hours you entered; OK opens a search for the
-// place, which is where its live "how busy" is shown
+// Places: open or closed by their hours (Google's, or the ones typed in); OK
+// opens a place's box: its week, address and phone, and what can be done with it
 // ---------------------------------------------------------------------------
 
 const PLACES_EVERY = 60000;
@@ -1658,24 +1658,18 @@ function paintPlaces(list) {
     const card = document.createElement("button");
     card.type = "button";
     card.className = `place ${place.open === true ? "open" : place.open === false ? "shut" : "unknown"}`;
-    // Name and street on one line, open or closed, then today's hours.
-    const head = document.createElement("span");
-    head.className = "head";
+    // The name, open or closed, then today's hours; the rest is in its box.
     const name = document.createElement("b");
     name.textContent = place.name;
-    const where = document.createElement("small");
-    where.className = "where";
-    where.textContent = place.where || "";
-    head.append(name, where);
     const line = document.createElement("span");
     line.className = "line";
     line.textContent = place.line;
-    const today = document.createElement("small");
-    today.textContent = [place.today && `Today ${place.today}`, place.checked && `checked ${place.checked}`]
-      .filter(Boolean).join(" · ");
-    card.title = [place.name, place.where].filter(Boolean).join(", ");
-    card.append(head, line);
-    if (today.textContent) card.append(today);
+    card.append(name, line);
+    if (place.today) {
+      const today = document.createElement("small");
+      today.textContent = `Today ${place.today}`;
+      card.append(today);
+    }
     card.dataset.key = placeKey(place);
     card.addEventListener("click", () => openPlace(place));
     return card;
@@ -1789,6 +1783,8 @@ function paintPlaceOpts() {
   $("place-opts-name").textContent = place.name;
   $("place-opts-where").textContent = place.address || place.where || "";
   $("place-opts-where").hidden = !$("place-opts-where").textContent;
+  $("place-opts-phone").textContent = place.phone || "";
+  $("place-opts-phone").hidden = !place.phone;
   $("place-opts-line").textContent = place.line;
   const today = (new Date().getDay() + 6) % 7; // Monday first, as the Pi sends them
   $("place-opts-week").replaceChildren(...(place.week || []).map(([day, hours], i) => {
