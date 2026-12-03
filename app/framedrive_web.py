@@ -1017,7 +1017,9 @@ def explore_import():
             except (sources.SourceError, BadImage):
                 if attempt == len(urls) - 1:
                     raise
-    albums.add_new(name, body.get("collection"))
+    wanted = body.get("collections")
+    wanted = [str(c) for c in wanted] if isinstance(wanted, list) else body.get("collection")
+    albums.add_new(name, wanted)
     return jsonify(name=name, duplicate=duplicate)
 
 

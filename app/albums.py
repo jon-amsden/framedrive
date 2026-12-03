@@ -178,17 +178,27 @@ def change(cid, add=(), remove=()):
         _save()
 
 
-def add_new(name, cid=None):
-    """A picture just added to the library goes into the collection named, or else
-    the one on the TV, so it is sent there as before."""
+def add_new(name, cids=None):
+    """A picture just added to the library goes into the collections named (one
+    id or a list), or, if none of them is left, the one on the TV, so it is sent there as before."""
+    if isinstance(cids, str):
+        cids = [cids]
     with _lock:
         state = _loaded()
-        try:
-            c = _find(state, cid) if cid else _find(state, state["on_tv"])
-        except AlbumError:
-            c = _find(state, state["on_tv"])
-        if name not in c["photos"]:
-            c["photos"].append(name)
+        into = []
+        for cid in cids or []:
+            try:
+                into.append(_find(state, cid))
+            except AlbumError:
+                pass
+        if not into:
+            into = [_find(state, state["on_tv"])]
+        changed = False
+        for c in into:
+            if name not in c["photos"]:
+                c["photos"].append(name)
+                changed = True
+        if changed:
             _save()
 
 

@@ -225,9 +225,9 @@ function lookAt(id) {
   albumView = albumById(id) ? id : "all";
   remember("album", albumView);
   // Explore then adds to the collection looked at (from All, to the one on
-  // the TV) until another is chosen in its Add to row.
-  exploreInto = "";
-  remember("into", "");
+  // the TV) until others are chosen in its Add to row.
+  exploreInto = [];
+  remember("into", "[]");
   selected.clear();
   renderGrid();
 }
@@ -391,28 +391,48 @@ $("take-out").addEventListener("click", async () => {
   }
 });
 
-// Explore adds pictures to the collection chosen in its "Add to" row; until
-// one is chosen, the one looked at in My art, or else the one on the TV.
-let exploreInto = recall("into") || "";
+// Explore adds pictures to the collections chosen in its "Add to" row (one
+// or more); until some are chosen, the one looked at in My art, or else the one on the TV.
+let exploreInto = (() => {
+  try {
+    const saved = JSON.parse(recall("into") || "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch (error) {
+    return []; // an older page kept one id here, not a list
+  }
+})();
 let intoKey = "";
-const intoAlbum = () =>
-  state && state.collections && (albumById(exploreInto) || albumById(addingTo()) || albumOnTv());
+function intoAlbums() {
+  if (!state || !state.collections) return [];
+  const chosen = exploreInto.map(albumById).filter(Boolean);
+  if (chosen.length) return chosen;
+  const fallback = albumById(addingTo()) || albumOnTv();
+  return fallback ? [fallback] : [];
+}
 const albumLabel = (a) => (a.id === state.collections.on_tv ? `${a.name} (on the TV)` : a.name);
+// "Collection 1", "Collection 1 and Kitchen", "3 collections"
+function namesOf(list) {
+  if (list.length > 2) return `${list.length} collections`;
+  return list.map((a) => a.name).join(" and ");
+}
 
-// One radio button per collection; the one pictures will be added to is checked.
+// One button per collection, pressed for each one pictures will be added to.
 function intoChips() {
-  const into = intoAlbum();
+  const into = new Set(intoAlbums().map((a) => a.id));
   return albumList().map((a) => {
     const button = chip(albumLabel(a), () => chooseInto(a.id));
-    button.setAttribute("role", "radio");
-    button.setAttribute("aria-checked", String(!!into && a.id === into.id));
+    button.setAttribute("aria-pressed", String(into.has(a.id)));
     return button;
   });
 }
 
+// Pressing a collection adds it to the choice, or takes it out; the last one stays.
 function chooseInto(id) {
-  exploreInto = id;
-  remember("into", id);
+  const ids = intoAlbums().map((a) => a.id);
+  const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  if (!next.length) return;
+  exploreInto = next;
+  remember("into", JSON.stringify(next));
   intoKey = "";
   renderInto();
   if (viewer.mode === "explore") {
@@ -426,10 +446,10 @@ function chooseInto(id) {
 }
 
 function renderInto() {
-  const into = intoAlbum();
-  $("into-row").hidden = !into || !!state.collections.error;
+  const into = intoAlbums();
+  $("into-row").hidden = !into.length || !!state.collections.error;
   if ($("into-row").hidden) return;
-  const key = JSON.stringify([into.id, state.collections.on_tv, albumList().map((a) => [a.id, a.name])]);
+  const key = JSON.stringify([into.map((a) => a.id), state.collections.on_tv, albumList().map((a) => [a.id, a.name])]);
   if (key === intoKey) return;
   intoKey = key;
   const focusedAt = [...$("into-chips").children].indexOf(document.activeElement);
@@ -448,7 +468,6 @@ function paintViewerAlbums() {
   if (box.hidden) return;
   const focusedAt = [...$("viewer-album-chips").children].indexOf(document.activeElement);
   $("viewer-albums-label").textContent = choosing ? "Add to" : "In collections";
-  $("viewer-album-chips").setAttribute("role", choosing ? "radiogroup" : "group");
   if (choosing) {
     $("viewer-album-chips").replaceChildren(...intoChips());
     if (focusedAt >= 0) focusOn($("viewer-album-chips").children[focusedAt]);
@@ -2592,9 +2611,9 @@ function paintViewer() {
   } else if (viewer.mode === "explore") {
     const progress = explore.status.get(itemKey(viewer.item));
     const failed = progress && progress !== "adding" && progress !== "added";
-    const into = intoAlbum();
+    const into = intoAlbums();
     add.textContent = progress === "adding" ? "Adding…" : progress === "added" ? "Added"
-      : failed ? "Try again" : into ? `Add to ${into.name}` : "Add to my art";
+      : failed ? "Try again" : into.length ? `Add to ${namesOf(into)}` : "Add to my art";
     add.disabled = progress === "adding" || progress === "added";
     if (failed) status.className = "note problem";
     status.textContent =
@@ -2608,12 +2627,17 @@ function paintViewer() {
   }
 }
 
+const addedTo = (item) => (explore.into.get(itemKey(item)) || []).map(albumById).filter(Boolean);
 function addedWhere(item) {
-  const into = albumById(explore.into.get(itemKey(item)));
-  if (!into) return "In My art.";
-  return into.id === state.collections.on_tv
-    ? `In ${into.name}, which is on the TV: it is sent there by itself.`
-    : `In ${into.name}. That collection is not on the TV.`;
+  const into = addedTo(item);
+  if (!into.length) return "In My art.";
+  const onTv = into.find((a) => a.id === state.collections.on_tv);
+  if (onTv) return into.length === 1
+    ? `In ${onTv.name}, which is on the TV: it is sent there by itself.`
+    : `In ${namesOf(into)}. ${onTv.name} is on the TV, so it is sent there by itself.`;
+  return into.length === 1
+    ? `In ${into[0].name}. That collection is not on the TV.`
+    : `In ${namesOf(into)}. None of them is on the TV.`;
 }
 
 async function saveLibraryPhoto() {
@@ -2939,10 +2963,11 @@ function paintStatus(tile, item) {
   add.textContent = status === "adding" ? "Adding…" : status === "added" ? "Added" : failed ? "Retry" : "Add";
   add.disabled = status === "adding" || status === "added";
   add.classList.toggle("done", status === "added");
-  const into = albumById(explore.into.get(itemKey(item))) || intoAlbum();
-  add.setAttribute("aria-label", `${add.textContent}${into ? ` to ${into.name}` : ""}: ${item.title}`);
+  const sent = addedTo(item);
+  const into = sent.length ? sent : intoAlbums();
+  add.setAttribute("aria-label", `${add.textContent}${into.length ? ` to ${namesOf(into)}` : ""}: ${item.title}`);
   tile.querySelector(".badge").textContent =
-    status === "adding" ? "Adding…" : status === "added" ? `✓ In ${into ? into.name : "My art"}` : "";
+    status === "adding" ? "Adding…" : status === "added" ? `✓ In ${into.length ? namesOf(into) : "My art"}` : "";
   tile.querySelector(".problem").textContent = failed ? status : "";
 }
 
@@ -2959,13 +2984,12 @@ let importQueue = Promise.resolve();
 function addPicture(item, framing) {
   const current = explore.status.get(itemKey(item));
   if (current === "adding" || current === "added") return;
-  const into = intoAlbum();
-  const collection = into ? into.id : "";
-  explore.into.set(itemKey(item), collection);
+  const collections = intoAlbums().map((a) => a.id);
+  explore.into.set(itemKey(item), collections);
   setStatus(item, "adding");
   importQueue = importQueue.then(async () => {
     try {
-      const saved = await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing, collection });
+      const saved = await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing, collections });
       explore.saved.set(itemKey(item), saved.name);
       await refresh(); // so the picture's collections are known before they are shown
       setStatus(item, "added");
@@ -3236,8 +3260,9 @@ focusFallback.ifLost = () => {
   if (!active || active === document.body || !active.getClientRects().length) focusFallback();
 };
 
-const openDialog = () =>
-  ($("ask").open ? $("ask") : $("namer").open ? $("namer") : $("tvpic").open ? $("tvpic") : $("viewer").open ? $("viewer") : null);
+// The dialog the remote steers in: the one on top when two are open.
+const DIALOGS = ["ask", "namer", "tvpic", "place-pick", "place-opts", "viewer"];
+const openDialog = () => DIALOGS.map($).find((dialog) => dialog.open) || null;
 
 function controls(root) {
   return [...root.querySelectorAll('button, a[href], input, [tabindex="0"]')].filter(
