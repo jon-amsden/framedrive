@@ -1800,7 +1800,7 @@ function paintPlaceOpts() {
   }));
   // The map: home and the place; asked for only when the place changes.
   const mapUrl = place.has_map
-    ? `/api/places/map.jpg?${new URLSearchParams({ name: place.name, find: place.find || "" })}` : "";
+    ? `/api/places/map.jpg?${new URLSearchParams({ name: place.name, find: place.find || "", v: place.map_version || "" })}` : "";
   $("place-opts").classList.toggle("wide", !!mapUrl);
   $("place-opts-figure").hidden = !mapUrl;
   if (mapUrl && $("place-opts-map").getAttribute("src") !== mapUrl) $("place-opts-map").src = mapUrl;
@@ -3388,6 +3388,17 @@ $("home-save").addEventListener("click", async () => {
     const reply = await postJson("/api/home", spot);
     homePick.saved = reply.home;
     paintHomeNote("Saved. FrameDrive is restarting to use it…");
+    // It goes away for a few seconds; say so once it answers again.
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    for (let tries = 0; tries < 30; tries++) {
+      try {
+        await api("/api/home");
+        paintHomeNote("Saved, and FrameDrive has restarted: the maps now use this home.");
+        break;
+      } catch (error) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
   } catch (error) {
     paintHomeNote(error.message);
   }

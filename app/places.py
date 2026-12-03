@@ -417,6 +417,8 @@ def board(now=None):
                      "address": (held or {}).get("address", "") if where else "",
                      "phone": (held or {}).get("phone", "") if where else "",
                      "has_map": bool(_location(held) and len(MAP_HOME) == 2),
+                     # Changes when home or the place moves, so a browser never shows an old map.
+                     "map_version": f"{MAP_HOME[0]:.5f},{MAP_HOME[1]:.5f},{_location(held)}" if len(MAP_HOME) == 2 else "",
                      "km": _km(_location(held)) if where else None,
                      "can_refresh": bool(GOOGLE_KEY) and not _google_key(place).startswith(("http://", "https://"))})
     return rows
