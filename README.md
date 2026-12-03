@@ -96,8 +96,10 @@ fixed address in your router). From then on the Pi keeps the TV holding the
 pictures of one **collection** in **My art**, the one marked *on the TV*:
 
 - Your pictures are sorted into collections, named groups you make with
-  **New collection** (on the TV it gets a plain name; rename it from a phone or
-  computer). A picture can be in any number of them. **All** shows every
+  **New collection** and can **Rename**. On the TV the name is typed with the
+  on-screen keyboard, which suggests names (rooms, seasons, kinds of picture,
+  your past searches, and completions as in Explore's search). A picture can be
+  in any number of them. **All** shows every
   picture, and marks the ones not on the TV.
 - **Put on the TV**, on a collection, swaps it in: the pictures not in it are
   taken off the TV and the ones in it are sent. Sending takes about 3 seconds a

@@ -291,24 +291,39 @@ async function changeAlbums(change) {
   }
 }
 
-// A name typed in a box: only with a keyboard, so not on the TV.
-function askName(current) {
+// A collection's name, typed in a box; on the TV with the on-screen keyboard,
+// which suggests names as it does searches.
+function askName(current, heading) {
   return new Promise((resolve) => {
     const dialog = $("namer");
+    $("namer-label").textContent = heading;
     $("namer-input").value = current || "";
     dialog.returnValue = "";
-    dialog.onclose = () => resolve(dialog.returnValue === "ok" ? $("namer-input").value.trim() : "");
+    dialog.onclose = () => {
+      hideKeys(true);
+      resolve(dialog.returnValue === "ok" ? $("namer-input").value.trim() : "");
+    };
     dialog.showModal();
-    $("namer-input").focus();
-    $("namer-input").select();
+    if (tv) {
+      showKeys($("namer-input"));
+    } else {
+      $("namer-input").focus();
+      $("namer-input").select();
+    }
   });
 }
+function nameChosen() {
+  if ($("namer-input").value.trim()) $("namer").close("ok");
+}
+$("namer-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  nameChosen();
+});
 $("namer-cancel").addEventListener("click", () => $("namer").close(""));
 
 $("album-new").addEventListener("click", async () => {
-  // On the TV there is no keyboard: it gets a plain name, which a phone can change.
-  const name = tv ? "" : await askName("");
-  if (!tv && !name) return;
+  const name = await askName("", "Name of the new collection");
+  if (!name) return;
   const reply = await changeAlbums({ do: "create", name });
   if (reply) {
     lookAt(reply.id);
@@ -317,7 +332,7 @@ $("album-new").addEventListener("click", async () => {
 });
 $("album-rename").addEventListener("click", async () => {
   const looking = albumById(albumView);
-  const name = looking && (await askName(looking.name));
+  const name = looking && (await askName(looking.name, "New name of the collection"));
   if (name && name !== looking.name) changeAlbums({ do: "rename", id: looking.id, name });
 });
 $("album-delete").addEventListener("click", async () => {
@@ -2690,22 +2705,29 @@ $("landscape").addEventListener("click", () => {
 });
 applyLandscapeFilter();
 
-// The on-screen keyboard: on the TV, OK on the search box opens it.
+// The on-screen keyboard: on the TV, OK on the search box (or a collection's
+// name box) opens it. It types into the box it was opened for.
 const KEY_ROWS = ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-"];
+const keyboard = { input: $("q"), home: [$("keyboard").parentNode, $("keyboard").nextSibling] };
+const naming = () => keyboard.input === $("namer-input");
 function buildKeys() {
   const key = (label, action, className = "") => {
     const button = chip(label, action);
     button.className = className;
     return button;
   };
-  const type = (text) => () => typed($("q").value + text);
+  const type = (text) => () => typed(keyboard.input.value + text);
   const keys = [];
   for (const row of KEY_ROWS) for (const letter of row) keys.push(key(letter, type(letter)));
   keys.push(
-    key("⌫", () => typed($("q").value.slice(0, -1)), "wide"),
+    key("⌫", () => typed(keyboard.input.value.slice(0, -1)), "wide"),
     key("Space", type(" "), "wider"),
     key("Clear", () => typed(""), "wide"),
-    key("Search", () => { explore.focusResults = true; runSearch(); }, "wider primary")
+    key("Search", () => {
+      if (naming()) return nameChosen();
+      explore.focusResults = true;
+      runSearch();
+    }, "wider primary go")
   );
   $("keys").replaceChildren(...keys);
   // A fixed number of places for suggestions, so the keyboard never changes
@@ -2714,6 +2736,12 @@ function buildKeys() {
   slots[0].className = "heading";
   for (let i = 0; i < WORD_SLOTS; i++) {
     const button = chip("", () => {
+      if (naming()) {
+        // A name is taken, then can still be changed: the highlight goes to Save.
+        typed(button.textContent);
+        focusOn($("keys").querySelector(".go"));
+        return;
+      }
       $("q").value = button.textContent;
       explore.focusResults = true;
       runSearch();
@@ -2722,17 +2750,31 @@ function buildKeys() {
   }
   $("key-words").replaceChildren(...slots);
 }
-function showKeys() {
+function showKeys(input = $("q")) {
   if (!$("keys").children.length) buildKeys();
+  keyboard.input = input;
+  // Under the box it types into: the search row, or inside the name box.
+  if (naming()) $("namer-input").after($("keyboard"));
+  else keyboard.home[0].insertBefore($("keyboard"), keyboard.home[1]);
+  $("keys").querySelector(".go").textContent = naming() ? "Save" : "Search";
+  words.shown = [];
   $("keyboard").hidden = false;
   showWords();
   focusOn($("keys").children[10]); // "q"
 }
-function hideKeys() {
+// `away`: the name box is closing, so the keyboard goes back under the search row.
+function hideKeys(away = false) {
+  const input = keyboard.input;
+  if (naming() && away) {
+    $("keyboard").hidden = true;
+    keyboard.home[0].insertBefore($("keyboard"), keyboard.home[1]);
+    keyboard.input = $("q");
+    return;
+  }
   if ($("keyboard").hidden) return;
   const inside = $("keyboard").contains(document.activeElement);
   $("keyboard").hidden = true;
-  if (inside) focusOn($("q"));
+  if (inside) focusOn(input);
 }
 
 // Suggestions beside the keys: earlier searches and the starter ideas that
@@ -2741,10 +2783,28 @@ const WORD_SLOTS = 6;
 const words = { timer: 0, request: 0, shown: [], cache: new Map() };
 
 $("q").addEventListener("input", () => { if (!$("keyboard").hidden) showWords(); });
+$("namer-input").addEventListener("input", () => { if (!$("keyboard").hidden) showWords(); });
 
 function typed(value) {
-  $("q").value = value;
+  keyboard.input.value = value.slice(0, Number(keyboard.input.maxLength) > 0 ? keyboard.input.maxLength : undefined);
   showWords();
+}
+
+// Names to start from, for a collection: rooms, seasons, kinds of picture.
+const NAME_IDEAS = ["Living room", "Kitchen", "Bedroom", "Hallway", "Spring", "Summer", "Autumn", "Winter",
+  "Christmas", "Holidays", "Family", "Travel", "Landscapes", "Portraits", "Black and white", "Abstract",
+  "Botanical", "Maps", "Space", "Animals", "Sea", "Mountains", "Cities", "Old masters", "Impressionists",
+  "Japanese prints", "Photographs", "Favourites"];
+// The ideas, and your own searches, that are not already a collection's name.
+function nameIdeas() {
+  const taken = new Set(albumList().map((a) => a.name.toLowerCase()));
+  const seen = new Set();
+  return [...NAME_IDEAS, ...pastSearches()].filter((phrase) => {
+    const low = phrase.toLowerCase();
+    if (taken.has(low) || seen.has(low)) return false;
+    seen.add(low);
+    return true;
+  });
 }
 
 function pastSearches() {
@@ -2797,13 +2857,17 @@ function showWords() {
   if (!$("key-words").children.length) return;
   clearTimeout(words.timer);
   const request = ++words.request;
-  const text = $("q").value.trim().toLowerCase().replace(/\s+/g, " ");
+  const text = keyboard.input.value.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!text && naming()) {
+    paintWords("Ideas", nameIdeas());
+    return;
+  }
   if (!text) {
     const past = pastSearches();
     paintWords(past.length ? "Recent searches" : "Try one of these", past.length ? past : SUGGESTIONS);
     return;
   }
-  const near = [...pastSearches(), ...SUGGESTIONS].filter((phrase) => fits(phrase, text));
+  const near = (naming() ? nameIdeas() : [...pastSearches(), ...SUGGESTIONS]).filter((phrase) => fits(phrase, text));
   // Keep whatever still fits; it is replaced only when better is known.
   const kept = words.shown.filter((phrase) => fits(phrase, text));
   const cached = words.cache.get(text);
@@ -2829,7 +2893,7 @@ function showWords() {
     }
     if (words.cache.size > 200) words.cache.clear();
     words.cache.set(text, found);
-    if (request !== words.request) return; // typing has moved on
+    if (request !== words.request || $("keyboard").hidden) return; // typing has moved on, or stopped
     // Your own searches first, then what still shows, then the new ones.
     const still = words.shown.filter((phrase) => fits(phrase, text) && found.includes(phrase));
     paintWords("Suggestions", merged(merged(near, still), found));
@@ -2925,7 +2989,7 @@ function moveFocus(direction) {
   }
   // While the on-screen keyboard is open, stay within it and the search row.
   const pen = [$("keyboard"), $("search-form")];
-  const penned = !$("keyboard").hidden && pen.some((area) => area.contains(from));
+  const penned = !$("keyboard").hidden && !naming() && pen.some((area) => area.contains(from));
   let best = null;
   let bestScore = Infinity;
   for (const element of controls(root)) {
@@ -2967,7 +3031,9 @@ function goBack() {
   if ($("ask").open) {
     $("ask").close("no");
   } else if ($("namer").open) {
-    $("namer").close("");
+    // Back from the keys goes to the name box first, then closes it.
+    if (!$("keyboard").hidden && $("keyboard").contains(document.activeElement)) hideKeys();
+    else $("namer").close("");
   } else if ($("tvpic").open) {
     $("tvpic").close();
   } else if ($("viewer").open) {
@@ -2976,7 +3042,7 @@ function goBack() {
     else $("viewer").close();
   } else if (!$("keyboard").hidden) {
     hideKeys();
-    focusOn($("q"));
+    focusOn(keyboard.input);
   } else if (!tv) {
     return false;
   } else if (!header.contains(document.activeElement)) {
@@ -3027,7 +3093,7 @@ document.addEventListener("keydown", (event) => {
       active.click();
       event.preventDefault();
     } else if (tv && typing && $("keyboard").hidden) {
-      showKeys();
+      showKeys(active);
       event.preventDefault();
     }
   }

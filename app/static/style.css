@@ -235,6 +235,8 @@ html[data-tv] :is(button, .button, input, .stage):focus {
   font-weight: 650;
 }
 #namer form { display: grid; gap: 0.7rem; }
+html[data-tv] #namer { width: 56rem; }
+#namer .keyboard { max-width: none; margin: 0; }
 #namer input { font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 .elsewhere { margin-top: 2rem; }
 .elsewhere h2 { margin: 0 0 0.3rem; font-size: 1.05rem; }
