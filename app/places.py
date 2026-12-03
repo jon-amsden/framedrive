@@ -23,6 +23,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import home
+
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
 FILE = DATA / "places.json"
 # Words added to each place's name when searching for it, e.g. the name of your town.
@@ -40,9 +42,10 @@ GOOGLE_SEARCHES = 300  # searches typed on the Places screen a month (Google bil
 # Home, to search near it: the weather's place ("lat, lon"), rounded as the weather does
 # before it is sent anywhere.
 HOME = [round(float(v), 1) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
-# Home on a place's map: the bus map's home, else the weather's place. Never sent anywhere.
-MAP_HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_BUS_HOME")
-                                                   or os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
+# Home on a place's map: the one chosen on the Settings screen (else FRAMEDRIVE_BUS_HOME),
+# else the weather's place. Never sent anywhere.
+MAP_HOME = home.get() or [float(v) for v in re.split(
+    r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
 
 DAYS = ("mo", "tu", "we", "th", "fr", "sa", "su")
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

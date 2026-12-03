@@ -25,13 +25,14 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+import home
 import traffic
 import transit
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "planes"
 PLACE = [float(v) for v in re.split(
     r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v]
-HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_BUS_HOME") or "").strip()) if v]
+HOME = home.get() or []  # chosen on the Settings screen, else FRAMEDRIVE_BUS_HOME
 NAME = (os.environ.get("FRAMEDRIVE_WEATHER_NAME") or "").strip()
 WIDTH_KM = float(os.environ.get("FRAMEDRIVE_PLANES_WIDTH_KM") or 90)
 # Where the planes come from: empty for the free public feeds; a feed's address with {lat}, {lon}

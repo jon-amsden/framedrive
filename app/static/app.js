@@ -783,6 +783,7 @@ function showView(name) {
   showPlanes(name === "planes");
   showSky(name === "sky");
   showPlaces(name === "places");
+  if (name === "settings") startHome();
 }
 for (const view of VIEWS) if (!ART.includes(view)) $(`tab-${view}`).addEventListener("click", () => showView(view));
 $("tab-art").addEventListener("click", () => showView(artPane));
@@ -3214,6 +3215,187 @@ function showWords() {
 }
 
 // ---------------------------------------------------------------------------
+// Home, on the Settings screen: move the map until the cross is on the house.
+// The Pi draws a map twice as wide and high as the box; the page slides it
+// under the cross, and asks for a new one when the cross nears its edge.
+// ---------------------------------------------------------------------------
+
+const HOME_ZOOMS = [1, 2, 4, 8, 16, 32]; // km across the drawn map; the box shows half of it
+const homePick = { at: null, saved: null, km: 4, img: null, want: "", moving: false, started: false };
+const round5 = (v) => Math.round(v * 1e5) / 1e5;
+
+async function startHome() {
+  if (homePick.started) {
+    placeHomeMap();
+    return;
+  }
+  homePick.started = true;
+  try {
+    const reply = await api("/api/home");
+    homePick.saved = reply.home;
+    homePick.at = reply.start ? { lat: reply.start[0], lon: reply.start[1] } : null;
+  } catch (error) {
+    homePick.started = false;
+    $("home-note").textContent = error.message;
+    return;
+  }
+  if (!homePick.at) {
+    $("home-note").textContent = "There is no place to start the map from: set FRAMEDRIVE_WEATHER_PLACE first.";
+    return;
+  }
+  paintHomeNote();
+  loadHomeMap();
+}
+
+function paintHomeNote(text) {
+  const saved = homePick.saved;
+  const same = saved && homePick.at && Math.abs(saved[0] - homePick.at.lat) < 1e-5 && Math.abs(saved[1] - homePick.at.lon) < 1e-5;
+  $("home-note").textContent = text || (!saved ? "No home has been saved yet." : same ? "The cross is on the saved home." : "");
+  $("home-back").hidden = !saved || same;
+}
+
+// Where the picture goes so that the point under the cross is homePick.at.
+function placeHomeMap() {
+  const box = $("home-map");
+  const img = homePick.img;
+  const W = box.clientWidth;
+  const H = box.clientHeight;
+  if (!img || !W) return;
+  const ppk = (2 * W) / homePick.km; // pixels on the page per km
+  const width = img.km * ppk;
+  const height = (width * 9) / 16;
+  const kx = 111.32 * Math.cos((img.lat * Math.PI) / 180);
+  const dx = (homePick.at.lon - img.lon) * kx * ppk;
+  const dy = (homePick.at.lat - img.lat) * 110.57 * ppk;
+  const el = $("home-img");
+  el.style.width = `${width}px`;
+  el.style.height = `${height}px`;
+  el.style.transform = `translate(${W / 2 - width / 2 - dx}px, ${H / 2 - height / 2 + dy}px)`;
+  // Near the edge of the picture, or at another scale: ask for one centred here.
+  if (img.km !== homePick.km || Math.abs(dx) > W / 4 || Math.abs(dy) > H / 4) loadHomeMap();
+}
+
+function loadHomeMap() {
+  const want = { lat: round5(homePick.at.lat), lon: round5(homePick.at.lon), km: homePick.km };
+  const url = `/api/home/map.jpg?${new URLSearchParams(want)}`;
+  if (homePick.want) {
+    homePick.pending = true; // one at a time: the Pi takes a second or so to draw each
+    return;
+  }
+  homePick.want = url;
+  const picture = new Image();
+  const done = () => {
+    homePick.want = "";
+    if (homePick.pending) {
+      homePick.pending = false;
+      placeHomeMap();
+    }
+  };
+  picture.onload = () => {
+    $("home-img").src = url;
+    homePick.img = want;
+    done();
+    placeHomeMap();
+  };
+  picture.onerror = () => {
+    paintHomeNote("The map could not be drawn.");
+    done();
+  };
+  picture.src = url;
+}
+
+function panHome(px, py) {
+  // The map follows the hand: dragging it right brings what is west under the cross.
+  const W = $("home-map").clientWidth;
+  const ppk = (2 * W) / homePick.km;
+  const kx = 111.32 * Math.cos((homePick.at.lat * Math.PI) / 180);
+  homePick.at = { lat: homePick.at.lat + py / ppk / 110.57, lon: homePick.at.lon - px / ppk / kx };
+  placeHomeMap();
+  paintHomeNote();
+}
+
+function zoomHome(step) {
+  const i = clamp(HOME_ZOOMS.indexOf(homePick.km) + step, 0, HOME_ZOOMS.length - 1);
+  homePick.km = HOME_ZOOMS[i];
+  $("home-in").disabled = i === 0;
+  $("home-out").disabled = i === HOME_ZOOMS.length - 1;
+  placeHomeMap();
+}
+
+function setHomeMoving(on) {
+  homePick.moving = on;
+  $("home-map").classList.toggle("moving", on);
+  paintHomeHint();
+}
+function paintHomeHint() {
+  const map = $("home-map");
+  const ok = tv ? "OK" : "Enter";
+  const focused = document.activeElement === map && (tv || map.matches(":focus-visible"));
+  $("home-hint").textContent = !focused ? ""
+    : homePick.moving ? `Arrows move the map · ${ok} when done` : `Press ${ok} to move the map`;
+}
+$("home-map").addEventListener("focus", paintHomeHint);
+$("home-map").addEventListener("blur", () => setHomeMoving(false));
+$("home-map").addEventListener("keydown", (event) => {
+  if (event.key === "+" || event.key === "=") zoomHome(-1);
+  else if (event.key === "-") zoomHome(1);
+  else return;
+  event.preventDefault();
+});
+
+const homeDrag = { id: null, x: 0, y: 0 };
+$("home-map").addEventListener("pointerdown", (event) => {
+  if (!homePick.at) return;
+  homeDrag.id = event.pointerId;
+  homeDrag.x = event.clientX;
+  homeDrag.y = event.clientY;
+  $("home-map").setPointerCapture(event.pointerId);
+  $("home-map").classList.add("dragging");
+});
+$("home-map").addEventListener("pointermove", (event) => {
+  if (event.pointerId !== homeDrag.id) return;
+  panHome(event.clientX - homeDrag.x, event.clientY - homeDrag.y);
+  homeDrag.x = event.clientX;
+  homeDrag.y = event.clientY;
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  $("home-map").addEventListener(type, () => {
+    homeDrag.id = null;
+    $("home-map").classList.remove("dragging");
+  });
+}
+$("home-map").addEventListener("wheel", (event) => {
+  if (!homePick.at) return;
+  event.preventDefault();
+  zoomHome(event.deltaY > 0 ? 1 : -1);
+}, { passive: false });
+$("home-in").addEventListener("click", () => zoomHome(-1));
+$("home-out").addEventListener("click", () => zoomHome(1));
+$("home-back").addEventListener("click", () => {
+  if (!homePick.saved) return;
+  homePick.at = { lat: homePick.saved[0], lon: homePick.saved[1] };
+  placeHomeMap();
+  paintHomeNote();
+});
+$("home-save").addEventListener("click", async () => {
+  if (!homePick.at) return;
+  const spot = { lat: round5(homePick.at.lat), lon: round5(homePick.at.lon) };
+  if (!(await ask("Save this as home? FrameDrive restarts to use it, which takes about 20 seconds.", "Save"))) {
+    focusOn($("home-save"));
+    return;
+  }
+  try {
+    const reply = await postJson("/api/home", spot);
+    homePick.saved = reply.home;
+    paintHomeNote("Saved. FrameDrive is restarting to use it…");
+  } catch (error) {
+    paintHomeNote(error.message);
+  }
+  focusOn($("home-save"));
+});
+new ResizeObserver(placeHomeMap).observe($("home-map"));
+
+// ---------------------------------------------------------------------------
 // Getting around with arrow keys: the TV remote, or a keyboard
 //
 // An arrow moves the highlight to the nearest control in that direction.
@@ -3358,6 +3540,8 @@ function goBack() {
     else $("viewer").close();
   } else if ($("place-opts").open) {
     $("place-opts").close();
+  } else if (homePick.moving && document.activeElement === $("home-map")) {
+    setHomeMoving(false);
   } else if (!$("keyboard").hidden) {
     hideKeys();
     focusOn(keyboard.input);
@@ -3384,6 +3568,13 @@ document.addEventListener("keydown", (event) => {
   }
 
   const direction = DIRECTIONS[event.key];
+  if (homePick.moving && active === $("home-map") && direction) {
+    const step = $("home-map").clientWidth * 0.06;
+    const [px, py] = { left: [step, 0], right: [-step, 0], up: [0, step], down: [0, -step] }[direction];
+    panHome(px, py);
+    event.preventDefault();
+    return;
+  }
   if (picker.keys && active === $("stage") && (direction || event.key === "Enter")) {
     if (direction) moveCross(direction);
     else pickAt(...crossPoint(), true);
@@ -3410,7 +3601,10 @@ document.addEventListener("keydown", (event) => {
   }
 
   if (event.key === "Enter") {
-    if (active === $("stage")) {
+    if (active === $("home-map")) {
+      setHomeMoving(!homePick.moving);
+      event.preventDefault();
+    } else if (active === $("stage")) {
       setMoving(!moving);
       event.preventDefault();
     } else if (active && active.matches('input[type="checkbox"]')) {

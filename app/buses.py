@@ -16,11 +16,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import home
 import transit
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive") / "buses"
 STOPS = [s for s in re.split(r"[\s,]+", os.environ.get("FRAMEDRIVE_BUS_STOPS") or "") if s]
-HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_BUS_HOME") or "").strip()) if v]
+HOME = home.get() or []  # chosen on the Settings screen, else FRAMEDRIVE_BUS_HOME
 WIDTH_KM = float(os.environ.get("FRAMEDRIVE_BUS_WIDTH_KM") or 8)
 THEME = (os.environ.get("FRAMEDRIVE_BUS_THEME") or "dark").strip().lower()
 # The transit agency's timetable (a GTFS zip) and live feeds (GTFS-realtime).

@@ -437,6 +437,18 @@ html[data-tv] .result .title, html[data-tv] .result .by { -webkit-line-clamp: 1;
   background: var(--panel);
 }
 .card h2 { margin: 0 0 0.4rem; font-size: 1.05rem; }
+/* Home: a map moved under a fixed cross. */
+.home-card { grid-column: 1 / -1; }
+.home-map {
+  position: relative; overflow: hidden; aspect-ratio: 16 / 9; max-height: 60vh; margin: 0.6rem 0 0.7rem;
+  background: #16181c; border: 1px solid var(--line); cursor: grab; touch-action: none; user-select: none;
+}
+.home-map.dragging { cursor: grabbing; }
+.home-map.moving { outline-style: dashed !important; }
+.home-map img { position: absolute; left: 0; top: 0; max-width: none; pointer-events: none; transform-origin: 0 0; }
+.home-map .home-cross { left: 50%; top: 50%; }
+.home-card .row { align-items: center; }
+#home-out, #home-in { min-width: 2.4rem; font-weight: 650; }
 .card ol { margin: 0.4rem 0 0.7rem; padding-left: 1.3rem; }
 .card li { margin-bottom: 0.25rem; }
 .card .note + .row, .card .note + .choice { margin-top: 0.8rem; }

@@ -193,7 +193,10 @@ Set in `/etc/framedrive.conf`:
 - `FRAMEDRIVE_BUS_STOPS`, the numbers of the stops you use, for example
   `1234,1240,2051`.
 - Optionally `FRAMEDRIVE_BUS_HOME`, as `latitude,longitude`, to centre the map
-  there and mark it.
+  there and mark it. Home can also be chosen on the **Settings** screen, by moving
+  a map until its cross is on the house (it is kept in `home.json` in the data
+  folder, wins over this setting, and is also home on the flights map and each
+  place's map). Saving it restarts FrameDrive.
 
 Positions and arrival times are the agency's own. The map carries the time of
 its data, and if the feed goes quiet it says so instead of leaving old buses

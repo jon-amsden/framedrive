@@ -39,6 +39,7 @@ import albums
 import buses
 import ecobee
 import health
+import home
 import places
 import planes
 import radar
@@ -862,6 +863,36 @@ def places_refresh():
     body = request.get_json(silent=True) or {}
     places.refresh(str(body.get("name") or ""), str(body.get("find") or ""))
     return jsonify(places=places.board(), google=places.google_state())
+
+
+@app.get("/api/home")
+def home_get():
+    """Home, as the maps use it, or null if it was never set."""
+    spot = home.get()
+    fallback = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
+    return jsonify(home=spot, start=spot or (fallback if len(fallback) == 2 else None))
+
+
+@app.get("/api/home/map.jpg")
+def home_map():
+    """Streets around a point, for moving the map onto home on the Settings screen."""
+    try:
+        picture = home.draw_map(request.args["lat"], request.args["lon"], request.args.get("km", 4))
+    except (KeyError, ValueError):
+        return jsonify(error="Expected lat, lon and km"), 400
+    return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.post("/api/home")
+def home_save():
+    """Keep a new home, then restart so every screen uses it (systemd starts FrameDrive again)."""
+    body = request.get_json(silent=True) or {}
+    try:
+        home.save(body.get("lat"), body.get("lon"))
+    except (TypeError, ValueError) as exc:
+        return jsonify(error=str(exc) or "Expected lat and lon"), 400
+    threading.Timer(1.0, lambda: os._exit(3)).start()  # after this answer has gone out
+    return jsonify(home=home.get(), restarting=True)
 
 
 @app.get("/api/places/map.jpg")

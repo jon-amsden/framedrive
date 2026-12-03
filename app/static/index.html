@@ -283,6 +283,25 @@
       <p id="address" class="address"></p>
     </section>
 
+    <section class="card home-card" id="home-card">
+      <h2>Home</h2>
+      <p class="note">Where the maps put home: the bus map, the flights map and each place's map. Move the map
+        until the cross is on your home, then save. It stays on the Pi.</p>
+      <div id="home-map" class="home-map" tabindex="0" role="application"
+           aria-label="Map for choosing home. Press Enter, then use the arrow keys to move it.">
+        <img id="home-img" alt="" draggable="false">
+        <span class="pick-cross home-cross"></span>
+        <span id="home-hint" class="stage-hint"></span>
+      </div>
+      <div class="row">
+        <button id="home-out" type="button" aria-label="Show more of the map">−</button>
+        <button id="home-in" type="button" aria-label="Show less of the map, closer">+</button>
+        <button id="home-save" type="button" class="primary">Save as home</button>
+        <button id="home-back" type="button">Back to the saved home</button>
+        <span id="home-note" class="note" role="status"></span>
+      </div>
+    </section>
+
     <section class="card">
       <h2>This Pi</h2>
       <p class="note">Shut down before unplugging the Pi; cutting its power while it is running can damage the SD card.</p>
