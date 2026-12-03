@@ -224,6 +224,10 @@ const addingTo = () => (albumById(albumView) ? albumView : "");
 function lookAt(id) {
   albumView = albumById(id) ? id : "all";
   remember("album", albumView);
+  // Explore then adds to the collection looked at (from All, to the one on
+  // the TV) until another is chosen in its Add to row.
+  exploreInto = "";
+  remember("into", "");
   selected.clear();
   renderGrid();
 }
