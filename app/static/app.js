@@ -2130,11 +2130,15 @@ function paintStageHint() {
   const stage = $("stage");
   const ok = tv ? "OK" : "Enter";
   const focused = document.activeElement === stage && (tv || stage.matches(":focus-visible"));
+  if (picker.on) return; // the eyedropper's own hint stays
   $("stage-hint").textContent =
     !focused ? "" : moving ? `Arrows move the picture · ${ok} when done` : `Press ${ok} to move the picture`;
 }
 $("stage").addEventListener("focus", paintStageHint);
-$("stage").addEventListener("blur", () => setMoving(false));
+$("stage").addEventListener("blur", () => {
+  setMoving(false);
+  if (picker.keys) setPicking(false);
+});
 $("stage").addEventListener("keydown", (event) => {
   if (event.key === "+" || event.key === "=") zoomBy(1.1);
   else if (event.key === "-") zoomBy(1 / 1.1);
@@ -2173,18 +2177,64 @@ new ResizeObserver(paintFrame).observe($("stage"));
 
 // The eyedropper: press it, then click or tap the picture to use that colour
 // as the background. With a mouse the background follows the pointer until
-// you click. Pictures from other sites are read through the Pi, because
-// browsers will not let a page read the colours of another site's picture.
-const picker = { on: false, session: -1, pixels: null, loading: null };
+// you click. With a remote (or keys) a cross appears on the picture: the
+// arrows move it, the background follows it, OK takes the colour and Back
+// leaves the colour as it was. Pictures from other sites are read through the
+// Pi, because browsers will not let a page read the colours of another site's picture.
+const picker = { on: false, keys: false, x: 0.5, y: 0.5, session: -1, pixels: null, loading: null };
 
-function setPicking(on) {
+function setPicking(on, withKeys = false) {
+  const wasKeys = picker.keys;
   picker.on = on;
+  picker.keys = on && withKeys;
   $("eyedropper").setAttribute("aria-pressed", String(on));
   $("stage").classList.toggle("picking", on);
   $("stage").style.background = frame.bg; // drop any colour that was only being previewed
-  $("stage-hint").textContent = on ? "Click or tap the picture to pick its colour" : "";
+  $("pick-cross").hidden = !picker.keys;
+  if (picker.keys) {
+    // Start in the middle of the part of the picture that shows.
+    const [left, top, right, bottom] = crossBounds();
+    picker.x = (left + right) / 2;
+    picker.y = (top + bottom) / 2;
+    placeCross();
+    focusOn($("stage"));
+  }
+  $("stage-hint").textContent = !on ? ""
+    : picker.keys ? `Arrows move the cross · ${tv ? "OK" : "Enter"} takes the colour · Back cancels`
+    : "Click or tap the picture to pick its colour";
   if (!on) paintStageHint();
-  if (on) readablePixels().catch(() => {});
+  if (on) readablePixels().then(() => { if (picker.keys) previewCross(); }).catch(() => {});
+  if (!on && wasKeys && $("viewer").open && document.activeElement === $("stage")) focusOn($("eyedropper"));
+}
+
+// Where the cross can go, as fractions of the stage: the picture, where it shows.
+function crossBounds() {
+  const stage = $("stage").getBoundingClientRect();
+  const img = $("stage-img").getBoundingClientRect();
+  const f = (v, from, size) => clamp((v - from) / size, 0, 1);
+  return [f(img.left, stage.left, stage.width), f(img.top, stage.top, stage.height),
+    f(img.right, stage.left, stage.width), f(img.bottom, stage.top, stage.height)];
+}
+function crossPoint() {
+  const stage = $("stage").getBoundingClientRect();
+  return [stage.left + picker.x * stage.width, stage.top + picker.y * stage.height];
+}
+function placeCross() {
+  $("pick-cross").style.left = `${picker.x * 100}%`;
+  $("pick-cross").style.top = `${picker.y * 100}%`;
+}
+function previewCross() {
+  pickAt(...crossPoint(), false);
+}
+function moveCross(direction) {
+  const stage = $("stage").getBoundingClientRect();
+  const step = 0.025; // of the stage's width; the same distance up and down
+  const [dx, dy] = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[direction];
+  const [left, top, right, bottom] = crossBounds();
+  picker.x = clamp(picker.x + dx * step, left, right);
+  picker.y = clamp(picker.y + dy * step * (stage.width / stage.height), top, bottom);
+  placeCross();
+  previewCross();
 }
 
 function readablePixels() {
@@ -2268,7 +2318,9 @@ async function pickAt(clientX, clientY, commit) {
   }
 }
 
-$("eyedropper").addEventListener("click", () => setPicking(!picker.on && Boolean(frame.aspect)));
+// A click from a remote or keyboard has no pointer position (detail 0).
+$("eyedropper").addEventListener("click", (event) =>
+  setPicking(!picker.on && Boolean(frame.aspect), tv || event.detail === 0));
 $("stage").addEventListener("pointerleave", () => {
   if (picker.on) $("stage").style.background = frame.bg;
 });
@@ -3133,6 +3185,12 @@ document.addEventListener("keydown", (event) => {
   }
 
   const direction = DIRECTIONS[event.key];
+  if (picker.keys && active === $("stage") && (direction || event.key === "Enter")) {
+    if (direction) moveCross(direction);
+    else pickAt(...crossPoint(), true);
+    event.preventDefault();
+    return;
+  }
   if (direction) {
     if (moving && active === $("stage")) {
       const step = $("stage").getBoundingClientRect().width * 0.04;

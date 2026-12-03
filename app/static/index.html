@@ -296,6 +296,7 @@
       <div id="stage" class="stage" tabindex="0" role="application"
            aria-label="What the TV will show. Press Enter, then use the arrow keys to move the picture.">
         <img id="stage-img" alt="" draggable="false">
+        <span id="pick-cross" class="pick-cross" hidden></span>
         <span id="stage-hint" class="stage-hint"></span>
       </div>
     </div>
@@ -308,7 +309,7 @@
         <button id="frame-fit" type="button">Whole picture</button>
         <span id="swatches" class="swatches" role="radiogroup" aria-label="Background colour"></span>
         <input id="bg" class="pointer-only" type="color" value="#000000" aria-label="Another background colour">
-        <button id="eyedropper" class="pointer-only" type="button" aria-pressed="false"
+        <button id="eyedropper" type="button" aria-pressed="false"
                 aria-label="Pick the background colour from the picture" title="Pick a colour from the picture">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
