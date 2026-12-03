@@ -752,7 +752,14 @@ html[data-tv] .charts .chart-card { margin: 0; }
 .place-opts .week tr.today { font-weight: 650; color: var(--accent); }
 .place-opts .row { flex-wrap: wrap; }
 #place-opts-status:empty { display: none; }
-html[data-tv] #place-opts { width: 44rem; }
+/* With a map, the box takes most of the screen: what you know on the left, the map beside it. */
+.place-opts.wide { width: min(110rem, calc(100vw - 3rem)); }
+.place-opts-body { display: flex; gap: 1.6rem; align-items: flex-start; }
+.place-opts-info { flex: 0 0 auto; min-width: 16rem; max-width: 26rem; }
+.place-opts-map { flex: 1 1 0; min-width: 0; margin: 0; }
+.place-opts-map img { display: block; width: 100%; aspect-ratio: 2 / 1; background: #16181c; border: 1px solid var(--line); }
+.place-opts-map figcaption { margin: 0.4rem 0 0; }
+html[data-tv] #place-opts:not(.wide) { width: 44rem; }
 .pick-list { display: grid; gap: 0.4rem; margin: 0 0 1.1rem; max-height: 60vh; overflow: auto; }
 .pick-list button { display: grid; gap: 0.1rem; text-align: left; padding: 0.5rem 0.8rem; }
 .pick-list button small { color: var(--muted); font-weight: 400; }

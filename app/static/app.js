@@ -1797,6 +1797,15 @@ function paintPlaceOpts() {
     }
     return row;
   }));
+  // The map: home and the place; asked for only when the place changes.
+  const mapUrl = place.has_map
+    ? `/api/places/map.jpg?${new URLSearchParams({ name: place.name, find: place.find || "" })}` : "";
+  $("place-opts").classList.toggle("wide", !!mapUrl);
+  $("place-opts-figure").hidden = !mapUrl;
+  if (mapUrl && $("place-opts-map").getAttribute("src") !== mapUrl) $("place-opts-map").src = mapUrl;
+  if (!mapUrl) $("place-opts-map").removeAttribute("src");
+  $("place-opts-map").alt = mapUrl ? `Map of home and ${place.name}` : "";
+  $("place-opts-km").textContent = place.km != null ? `${place.km} km from home in a straight line` : "";
   $("place-opts-checked").textContent = place.checked ? `Hours checked ${place.checked}` : "";
   $("place-opts-checked").hidden = !place.checked;
   $("place-opts-refresh").hidden = !place.can_refresh;

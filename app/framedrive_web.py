@@ -864,6 +864,13 @@ def places_refresh():
     return jsonify(places=places.board(), google=places.google_state())
 
 
+@app.get("/api/places/map.jpg")
+def places_map():
+    """A little map of home and one place, for the place's box."""
+    picture = places.draw_map(request.args.get("name", ""), request.args.get("find", ""))
+    return Response(picture, mimetype="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+
 @app.errorhandler(places.PlaceError)
 def place_refused(exc):
     return jsonify(error=str(exc)), 400

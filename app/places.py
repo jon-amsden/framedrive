@@ -13,6 +13,7 @@ lookups are counted and stop short of it.
 """
 
 import json
+import math
 import os
 import re
 import threading
@@ -36,8 +37,12 @@ GOOGLE_EVERY = 24 * 3600  # seconds between looks at one place's hours
 GOOGLE_KEEP = 3 * 86400  # seconds Google's hours are trusted without a fresh look
 GOOGLE_MONTHLY = 900  # lookups of hours a month: Google's free allowance for them is 1,000
 GOOGLE_SEARCHES = 300  # searches typed on the Places screen a month (Google bills them separately)
-# Home, to search near it: the weather's place ("lat, lon").
-HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
+# Home, to search near it: the weather's place ("lat, lon"), rounded as the weather does
+# before it is sent anywhere.
+HOME = [round(float(v), 1) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
+# Home on a place's map: the bus map's home, else the weather's place. Never sent anywhere.
+MAP_HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_BUS_HOME")
+                                                   or os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
 
 DAYS = ("mo", "tu", "we", "th", "fr", "sa", "su")
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -332,8 +337,9 @@ def _google_round():
                 continue
             _google["calls"] += 1
             details = _ask_google(f"{GOOGLE_API}/{entry['id']}",
-                                  "displayName,formattedAddress,nationalPhoneNumber,regularOpeningHours,currentOpeningHours")
+                                  "displayName,formattedAddress,location,nationalPhoneNumber,regularOpeningHours,currentOpeningHours")
             entry.update(at=now, address=details.get("formattedAddress", ""), phone=details.get("nationalPhoneNumber", ""),
+                         location=[(details.get("location") or {}).get(k) for k in ("latitude", "longitude")],
                          name=(details.get("displayName") or {}).get("text", ""),
                          current=details.get("currentOpeningHours"), regular=details.get("regularOpeningHours"))
     _google["problem"] = _google["problem"] if _google["calls"] >= GOOGLE_MONTHLY else ""
@@ -407,5 +413,99 @@ def board(now=None):
                      "checked": checked, "where": where, "week": days,
                      "address": (held or {}).get("address", "") if where else "",
                      "phone": (held or {}).get("phone", "") if where else "",
+                     "has_map": bool(_location(held) and len(MAP_HOME) == 2),
+                     "km": _km(_location(held)) if where else None,
                      "can_refresh": bool(GOOGLE_KEY) and not _google_key(place).startswith(("http://", "https://"))})
     return rows
+
+
+# --- A little map: home and the place, in the look of the bus map ---------------
+
+def _location(held):
+    spot = (held or {}).get("location")
+    return spot if isinstance(spot, list) and len(spot) == 2 and None not in spot else None
+
+
+def _km(spot):
+    """How far the place is from home in a straight line, in km (one decimal)."""
+    if not spot or len(MAP_HOME) != 2:
+        return None
+    dy = (spot[0] - MAP_HOME[0]) * 110.57
+    dx = (spot[1] - MAP_HOME[1]) * 111.32 * math.cos(math.radians(MAP_HOME[0]))
+    return round(math.hypot(dx, dy), 1)
+
+
+_maps = {}  # (place key, size) -> JPEG bytes; small, and a place does not move
+_streets = {}  # which -> the box its saved streets cover
+
+
+def _saved_streets(which):
+    """(box, streets) the Traffic screen already fetched and kept: no new downloads for
+    this. Loaded into the Traffic screen's own store, so the Pi holds one copy."""
+    if which not in _streets:
+        try:
+            import traffic
+            box = json.loads((DATA / "traffic" / f"streets-{which}.json").read_text())["box"]
+            if traffic.TRAFFIC.streets.get(which) is None:
+                saved = json.loads((DATA / "traffic" / f"streets-{which}.json").read_text())
+                with traffic.TRAFFIC.lock:
+                    traffic.TRAFFIC.streets.setdefault(which, saved["streets"])
+            _streets[which] = box
+        except (OSError, ValueError, KeyError, ImportError):
+            return None
+    import traffic
+    return _streets[which], traffic.TRAFFIC.streets.get(which)
+
+
+def draw_map(name, find="", size=(1280, 640)):
+    """JPEG of home and the place, framed to show both, streets in the bus map's look."""
+    place = next((p for p in load() if p["name"] == name and (p.get("find") or "") == (find or "")), None)
+    if place is None:
+        raise PlaceError(f"{name} is not in your places")
+    spot = _location(_google["places"].get(_google_key(place)))
+    if not spot or len(MAP_HOME) != 2:
+        raise PlaceError("There is no map for this place: its position is not known")
+    key = (_google_key(place), size)
+    if key in _maps:
+        return _maps[key]
+    import transit
+    from PIL import ImageDraw
+    home = MAP_HOME
+    middle = ((home[0] + spot[0]) / 2, (home[1] + spot[1]) / 2)
+    kx = 111.32 * math.cos(math.radians(middle[0]))
+    across = abs(home[1] - spot[1]) * kx
+    down = abs(home[0] - spot[0]) * 110.57
+    # Room around both marks, and never closer in than a couple of kilometres.
+    width_km = max(across * 1.5, down * 1.6 * size[0] / size[1], 2.0)
+    view = transit.View(middle[0], middle[1], width_km, size)
+    south, west, north, east = view.bounds()
+    streets = None
+    for which in ("closer", "city", "region"):  # the most detailed that covers the whole map
+        held = _saved_streets(which)
+        if held and transit.covers(held[0], [south, west, north, east]):
+            streets = held[1]
+            break
+    transit.use_theme("dark")
+    widths = ((1, 3), (2, 7), (3, 11)) if width_km < 25 else ((2, 6), (3, 10))
+    image = transit.plain_map(view, streets, "Streets © OpenStreetMap contributors" if streets else "", widths)
+    draw = ImageDraw.Draw(image)
+    u = view.w / 3840 * 2.2  # marks and words read at the size the box shows the map
+    # Home, as the bus map marks it: a ring with a dot.
+    x, y = view.xy(*home)
+    r = 26 * u
+    draw.ellipse((x - r, y - r, x + r, y + r), outline=transit.INK, width=max(2, int(6 * u)))
+    draw.ellipse((x - r / 3, y - r / 3, x + r / 3, y + r / 3), fill=transit.INK)
+    draw.text((x, y + r + 10 * u), "Home", font=transit.font(44 * u), fill=transit.INK, anchor="ma",
+              stroke_width=max(1, int(5 * u)), stroke_fill=transit.PAPER)
+    # The place: a filled mark in one of the route colours, with its name.
+    colour = transit.ROUTE_INKS[1]
+    x, y = view.xy(*spot)
+    r = 22 * u
+    draw.ellipse((x - r, y - r, x + r, y + r), fill=colour, outline=transit.PAPER, width=max(2, int(4 * u)))
+    draw.text((x, y - r - 10 * u), place["name"], font=transit.font(44 * u), fill=transit.INK, anchor="md",
+              stroke_width=max(1, int(5 * u)), stroke_fill=transit.PAPER)
+    picture = transit.jpeg(image)
+    if len(_maps) > 30:
+        _maps.clear()
+    _maps[key] = picture
+    return picture
