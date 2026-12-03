@@ -505,8 +505,12 @@ html[data-tv] #viewer { width: 68rem; max-height: calc(100vh - 2rem); }
   background: var(--swatch);
 }
 .swatches button[aria-checked="true"] { box-shadow: 0 0 0 0.15rem var(--panel), 0 0 0 0.28rem var(--accent); }
-.framing input[type="color"] { width: 2.2rem; height: 1.75rem; padding: 0; border: 1px solid var(--line); background: none; }
-.framing #eyedropper { display: inline-flex; align-items: center; padding: 0.3rem 0.5rem; }
+.framing input[type="color"] { width: 1.7rem; height: 1.7rem; padding: 0; border: 1px solid var(--line); background: none; }
+.framing #eyedropper {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.7rem; height: 1.7rem; padding: 0; /* the size of the colour swatches */
+}
+.framing #eyedropper svg { width: 1rem; height: 1rem; }
 .framing #eyedropper[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .stage.picking { cursor: crosshair; }
 /* The eyedropper with keys or a remote: a cross the arrows move over the picture. */
@@ -723,20 +727,28 @@ html[data-tv] .charts .chart-card { margin: 0; }
 
 /* --- Places: open or closed --------------------------------------------------- */
 
-#places-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.9rem; margin: 0.8rem 0 1.4rem; }
+.places-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 0.7rem; }
+.places-bar .note { margin: 0; }
+#places-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.6rem; margin: 0 0 1.4rem; }
 #places-grid .place {
-  display: grid; gap: 0.35rem; align-content: start; text-align: left; padding: 1.1rem 1.3rem;
+  display: grid; gap: 0.2rem; align-content: start; text-align: left; padding: 0.65rem 0.9rem; min-width: 0;
   background: var(--panel); border: 1px solid var(--line); color: var(--text);
 }
-#places-grid .place b { font-size: 1.35rem; }
-#places-grid .place .line { font-size: 1.1rem; }
+#places-grid .place .head { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
+#places-grid .place b { font-size: 1.15rem; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#places-grid .place .where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#places-grid .place .line { font-size: 1rem; }
 #places-grid .place .line::before {
   content: ""; display: inline-block; width: 0.6em; height: 0.6em;
   margin-right: 0.55em; vertical-align: 0.05em; background: var(--muted);
 }
 #places-grid .place.open .line::before { background: var(--good); }
 #places-grid .place.shut .line::before { background: var(--danger); transform: rotate(45deg) scale(0.85); }
-#places-grid .place small { color: var(--muted); min-height: 1.3em; }
+#places-grid .place small { color: var(--muted); }
+.pick-list { display: grid; gap: 0.4rem; margin: 0 0 1.1rem; max-height: 60vh; overflow: auto; }
+.pick-list button { display: grid; gap: 0.1rem; text-align: left; padding: 0.5rem 0.8rem; }
+.pick-list button small { color: var(--muted); font-weight: 400; }
+html[data-tv] #place-pick { width: 44rem; }
 #places-editor textarea {
   width: 100%; margin: 0.6rem 0; padding: 0.6rem 0.8rem; resize: vertical;
   background: var(--bg); color: var(--text); border: 1px solid var(--line); font: inherit; line-height: 1.5;

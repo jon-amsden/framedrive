@@ -296,12 +296,17 @@ async function changeAlbums(change) {
   }
 }
 
-// A collection's name, typed in a box; on the TV with the on-screen keyboard,
-// which suggests names as it does searches.
-function askName(current, heading) {
+// A collection's name (or a place to search for), typed in a box; on the TV
+// with the on-screen keyboard, which suggests words as it does searches.
+function askName(current, heading, { go = "Save", max = 40, ideas = nameIdeas, web = true } = {}) {
   return new Promise((resolve) => {
     const dialog = $("namer");
+    keyboard.go = go;
+    keyboard.ideas = ideas;
+    keyboard.web = web;
     $("namer-label").textContent = heading;
+    $("namer-ok").textContent = go === "Save" ? "OK" : go;
+    $("namer-input").maxLength = max;
     $("namer-input").value = current || "";
     dialog.returnValue = "";
     dialog.onclose = () => {
@@ -1628,23 +1633,30 @@ function paintPlaces(list) {
   $("places-note").textContent = list.length
     ? (tv ? "Press OK on a place to look it up, which shows how busy it is right now. Return comes back here."
           : "Choose a place to look it up, which shows how busy it is right now.")
-    : (tv ? "No places yet. Add them from a phone or computer." : "No places yet. Add them below.");
+    : "No places yet.";
   const focusedAt = [...$("places-grid").children].indexOf(document.activeElement);
   $("places-grid").replaceChildren(...list.map((place) => {
     const card = document.createElement("button");
     card.type = "button";
     card.className = `place ${place.open === true ? "open" : place.open === false ? "shut" : "unknown"}`;
+    // Name and street on one line, open or closed, then today's hours.
+    const head = document.createElement("span");
+    head.className = "head";
     const name = document.createElement("b");
     name.textContent = place.name;
+    const where = document.createElement("small");
+    where.className = "where";
+    where.textContent = place.where || "";
+    head.append(name, where);
     const line = document.createElement("span");
     line.className = "line";
     line.textContent = place.line;
     const today = document.createElement("small");
-    today.textContent = [place.today && `Today: ${place.today}`, place.checked && `hours checked ${place.checked}`]
+    today.textContent = [place.today && `Today ${place.today}`, place.checked && `checked ${place.checked}`]
       .filter(Boolean).join(" · ");
-    const where = document.createElement("small");
-    where.textContent = place.where || "";
-    card.append(name, where, line, today);
+    card.title = [place.name, place.where].filter(Boolean).join(", ");
+    card.append(head, line);
+    if (today.textContent) card.append(today);
     card.addEventListener("click", () => {
       // On the TV there is one window: go there, and the remote's Return comes back.
       if (tv) location.href = place.link;
@@ -1677,6 +1689,71 @@ function showPlaces(on) {
   if (on) loadPlaces();
 }
 $("places-text").addEventListener("input", () => { placesEdited = true; });
+
+// Adding a place: type what to look for (on the TV with the on-screen
+// keyboard), then choose one of the places found near home.
+function pickPlace(query, found) {
+  return new Promise((resolve) => {
+    const dialog = $("place-pick");
+    $("place-pick-title").textContent = found.length ? `Places found for “${query}”:` : `Nothing found for “${query}”.`;
+    $("place-pick-list").replaceChildren(...found.map((place) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("b");
+      name.textContent = place.name;
+      button.append(name);
+      if (place.address) {
+        const address = document.createElement("small");
+        address.textContent = place.address;
+        button.append(address);
+      }
+      button.addEventListener("click", () => {
+        dialog.choice = place;
+        dialog.close("pick");
+      });
+      return button;
+    }));
+    dialog.returnValue = "";
+    dialog.choice = null;
+    dialog.onclose = () => resolve(dialog.returnValue === "again" ? "again" : dialog.choice);
+    dialog.showModal();
+    focusOn($("place-pick-list").firstElementChild || $("place-pick-again"));
+  });
+}
+$("place-pick-again").addEventListener("click", () => $("place-pick").close("again"));
+$("place-pick-cancel").addEventListener("click", () => $("place-pick").close(""));
+
+async function addPlace(words = "") {
+  const query = await askName(words, "Search for a place", { go: "Search", max: 80, ideas: () => [], web: false });
+  if (!query) {
+    focusOn($("places-add"));
+    return;
+  }
+  let found;
+  try {
+    found = (await postJson("/api/places/search", { q: query })).found;
+  } catch (error) {
+    await tell(error.message);
+    focusOn($("places-add"));
+    return;
+  }
+  const choice = await pickPlace(query, found);
+  if (choice === "again") return addPlace(query);
+  if (!choice) {
+    focusOn($("places-add"));
+    return;
+  }
+  try {
+    const reply = await postJson("/api/places/add", choice);
+    placesEdited = false;
+    paintPlaces(reply.places);
+    focusOn($("places-grid").lastElementChild || $("places-add"));
+  } catch (error) {
+    await tell(error.message);
+    focusOn($("places-add"));
+  }
+}
+$("places-add").addEventListener("click", () => addPlace());
 $("places-save").addEventListener("click", async () => {
   const today = new Date().toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
   const list = $("places-text").value.split("\n").map((row) => row.split("|").map((part) => part.trim()))
@@ -2831,7 +2908,7 @@ applyLandscapeFilter();
 // The on-screen keyboard: on the TV, OK on the search box (or a collection's
 // name box) opens it. It types into the box it was opened for.
 const KEY_ROWS = ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-"];
-const keyboard = { input: $("q"), home: [$("keyboard").parentNode, $("keyboard").nextSibling] };
+const keyboard = { input: $("q"), home: [$("keyboard").parentNode, $("keyboard").nextSibling], go: "Save", ideas: () => [] };
 const naming = () => keyboard.input === $("namer-input");
 function buildKeys() {
   const key = (label, action, className = "") => {
@@ -2879,7 +2956,7 @@ function showKeys(input = $("q")) {
   // Under the box it types into: the search row, or inside the name box.
   if (naming()) $("namer-input").after($("keyboard"));
   else keyboard.home[0].insertBefore($("keyboard"), keyboard.home[1]);
-  $("keys").querySelector(".go").textContent = naming() ? "Save" : "Search";
+  $("keys").querySelector(".go").textContent = naming() ? keyboard.go : "Search";
   words.shown = [];
   $("keyboard").hidden = false;
   showWords();
@@ -2982,7 +3059,7 @@ function showWords() {
   const request = ++words.request;
   const text = keyboard.input.value.trim().toLowerCase().replace(/\s+/g, " ");
   if (!text && naming()) {
-    paintWords("Ideas", nameIdeas());
+    paintWords("Ideas", keyboard.ideas());
     return;
   }
   if (!text) {
@@ -2990,7 +3067,7 @@ function showWords() {
     paintWords(past.length ? "Recent searches" : "Try one of these", past.length ? past : SUGGESTIONS);
     return;
   }
-  const near = (naming() ? nameIdeas() : [...pastSearches(), ...SUGGESTIONS]).filter((phrase) => fits(phrase, text));
+  const near = (naming() ? keyboard.ideas() : [...pastSearches(), ...SUGGESTIONS]).filter((phrase) => fits(phrase, text));
   // Keep whatever still fits; it is replaced only when better is known.
   const kept = words.shown.filter((phrase) => fits(phrase, text));
   const cached = words.cache.get(text);
@@ -3005,7 +3082,7 @@ function showWords() {
     // rather than emptying it for a moment.
     paintWords("Suggestions", words.shown, true);
   }
-  if (text.length < 3) return;
+  if (text.length < 3 || (naming() && !keyboard.web)) return;
   // Wait for a pause in typing before asking.
   words.timer = setTimeout(async () => {
     let found;
@@ -3159,6 +3236,8 @@ function goBack() {
     else $("namer").close("");
   } else if ($("tvpic").open) {
     $("tvpic").close();
+  } else if ($("place-pick").open) {
+    $("place-pick").close("");
   } else if ($("viewer").open) {
     if (picker.on) setPicking(false);
     else if (moving) setMoving(false);

@@ -204,7 +204,10 @@
   </main>
 
   <main id="view-places" class="screen" role="tabpanel" aria-labelledby="tab-places" hidden>
-    <p id="places-note" class="note grid-hint"></p>
+    <div class="places-bar">
+      <button id="places-add" type="button">Add a place</button>
+      <p id="places-note" class="note"></p>
+    </div>
     <div id="places-grid" class="places"></div>
     <section class="card pointer-only" id="places-editor">
       <h2>Your places</h2>
@@ -353,6 +356,15 @@
         <button id="namer-cancel" type="button">Cancel</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="place-pick" class="ask" aria-labelledby="place-pick-title">
+    <p id="place-pick-title"></p>
+    <div id="place-pick-list" class="pick-list"></div>
+    <div class="row">
+      <button id="place-pick-again" type="button">Search again</button>
+      <button id="place-pick-cancel" type="button">Cancel</button>
+    </div>
   </dialog>
 
   <dialog id="tvpic" class="ask tvpic" aria-labelledby="tvpic-title">

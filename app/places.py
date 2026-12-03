@@ -35,6 +35,9 @@ GOOGLE_API = "https://places.googleapis.com/v1/places"
 GOOGLE_EVERY = 24 * 3600  # seconds between looks at one place's hours
 GOOGLE_KEEP = 3 * 86400  # seconds Google's hours are trusted without a fresh look
 GOOGLE_MONTHLY = 900  # lookups of hours a month: Google's free allowance for them is 1,000
+GOOGLE_SEARCHES = 300  # searches typed on the Places screen a month (Google bills them separately)
+# Home, to search near it: the weather's place ("lat, lon").
+HOME = [float(v) for v in re.split(r"[\s,]+", (os.environ.get("FRAMEDRIVE_WEATHER_PLACE") or "").strip()) if v][:2]
 
 DAYS = ("mo", "tu", "we", "th", "fr", "sa", "su")
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -47,6 +50,11 @@ TOKEN = re.compile(
     r"|(?P<sep>[;\n])"
 )
 _lock = threading.Lock()
+_wake = threading.Event()  # a place was added: look up its hours now, not in ten minutes
+
+
+class PlaceError(Exception):
+    """Why a search or an addition was refused, in words for the page."""
 
 
 def _minutes(hour, minute, half):
@@ -177,6 +185,57 @@ def save(places):
     return cleaned
 
 
+def search(query):
+    """Places that match what was typed, near home: [{name, address}]. Without a
+    Google key there is nothing to search, so the words themselves are the one answer."""
+    query = " ".join(str(query or "").split())[:120]
+    if not query:
+        raise PlaceError("Type a place to search for")
+    if not GOOGLE_KEY:
+        return [{"name": query, "address": ""}]
+    month = time.strftime("%Y-%m")
+    if _google["month"] != month:
+        _google["month"], _google["calls"], _google["searches"] = month, 0, 0
+    if _google.get("searches", 0) >= GOOGLE_SEARCHES:
+        raise PlaceError(f"This month's {GOOGLE_SEARCHES} searches are used. Type the place in on a phone or computer.")
+    _google["searches"] = _google.get("searches", 0) + 1
+    body = {"textQuery": query, "pageSize": 6}
+    if len(HOME) == 2:
+        body["locationBias"] = {"circle": {"center": {"latitude": HOME[0], "longitude": HOME[1]}, "radius": 30000.0}}
+    elif NEAR:
+        body["textQuery"] = f"{query} {NEAR}"
+    try:
+        found = _ask_google(f"{GOOGLE_API}:searchText", "places.displayName,places.formattedAddress", body)
+    except urllib.error.HTTPError as exc:
+        raise PlaceError(f"Google did not accept the search (error {exc.code})") from exc
+    except (OSError, ValueError) as exc:
+        raise PlaceError("Could not reach Google to search") from exc
+    results = []
+    for place in found.get("places") or []:
+        name = ((place.get("displayName") or {}).get("text") or "").strip()
+        if name:
+            results.append({"name": name, "address": (place.get("formattedAddress") or "").strip()})
+    return results
+
+
+def add(name, address=""):
+    """Add a place found by a search. Its hours come from Google if there is a
+    key; otherwise they are typed in later on a phone or computer."""
+    name = " ".join(str(name or "").split())[:80]
+    address = " ".join(str(address or "").split())[:200]
+    if not name:
+        raise PlaceError("A place needs a name")
+    current = load()
+    if len(current) >= MAX_PLACES:
+        raise PlaceError(f"There can be at most {MAX_PLACES} places")
+    # The address goes into the search words, so the right branch is found.
+    find = f"{name}, {address}" if address else ""
+    if any(p["name"].lower() == name.lower() and (p.get("find") or "").lower() == find.lower() for p in current):
+        raise PlaceError(f"{name} is already in your places")
+    save(current + [{"name": name, "hours": "", "find": find, "checked": ""}])
+    _wake.set()
+
+
 def link(place):
     find = place.get("find") or ""
     if find.startswith(("http://", "https://")):
@@ -186,7 +245,7 @@ def link(place):
 
 # --- Hours from Google, when there is a key ------------------------------------
 
-_google = {"month": "", "calls": 0, "places": {}, "problem": "", "started": False}
+_google = {"month": "", "calls": 0, "searches": 0, "places": {}, "problem": "", "started": False}
 
 
 def _ask_google(url, mask, body=None):
@@ -226,7 +285,7 @@ def _google_round():
     """Look up what is due: each place's id once (free), its hours once a day."""
     month = time.strftime("%Y-%m")
     if _google["month"] != month:
-        _google["month"], _google["calls"] = month, 0
+        _google["month"], _google["calls"], _google["searches"] = month, 0, 0
     for place in load():
         key = _google_key(place)
         if key.startswith(("http://", "https://")):
@@ -253,7 +312,7 @@ def _google_round():
 def _google_watch():
     try:
         saved = json.loads(GOOGLE_FILE.read_text())
-        _google.update({k: saved[k] for k in ("month", "calls", "places") if k in saved})
+        _google.update({k: saved[k] for k in ("month", "calls", "searches", "places") if k in saved})
     except (OSError, ValueError):
         pass
     while True:
@@ -271,11 +330,12 @@ def _google_watch():
             print(f"places: {_google['problem']}", flush=True)
         try:
             tmp = GOOGLE_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps({k: _google[k] for k in ("month", "calls", "places")}))
+            tmp.write_text(json.dumps({k: _google.get(k, 0) for k in ("month", "calls", "searches", "places")}))
             os.replace(tmp, GOOGLE_FILE)
         except OSError:
             pass
-        time.sleep(600)
+        _wake.wait(600)
+        _wake.clear()
 
 
 def start():

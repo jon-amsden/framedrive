@@ -837,6 +837,24 @@ def places_save():
     return jsonify(places=places.board(), google=places.google_state())
 
 
+@app.post("/api/places/search")
+def places_search():
+    """Places that match words typed on the Places screen, to choose one to add."""
+    return jsonify(found=places.search((request.get_json(silent=True) or {}).get("q")))
+
+
+@app.post("/api/places/add")
+def places_add():
+    body = request.get_json(silent=True) or {}
+    places.add(body.get("name"), body.get("address"))
+    return jsonify(places=places.board(), google=places.google_state())
+
+
+@app.errorhandler(places.PlaceError)
+def place_refused(exc):
+    return jsonify(error=str(exc)), 400
+
+
 @app.get("/api/health")
 def pi_health():
     """The Pi's own readings, now and over the last hours."""
