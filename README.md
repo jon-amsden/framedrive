@@ -14,7 +14,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 
 | Screen | What it is |
 |---|---|
-| **Art** | Two halves. **My art** is your library on the Pi: everything in it is sent to the TV for Art Mode, and pictures that reached the TV some other way are listed under it, to show or remove. **Explore** finds pictures to add in open collections: museums, Wikimedia, NASA and more |
+| **Art** | Two halves. **My art** is your library on the Pi, sorted into collections: the one you put on the TV is what Art Mode has, and you can swap it for another. Pictures that reached the TV some other way are listed under it, to show or remove. **Explore** finds pictures to add in open collections: museums, Wikimedia, NASA and more |
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Transit** | A map of the buses on your routes, and when the next ones reach your stops |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
@@ -92,12 +92,29 @@ a small Pi) everything still works from a browser on your network.
 ## Pictures for Art Mode
 
 Set `FRAMEDRIVE_TV_ADDRESS` to the TV's address on your network (give the TV a
-fixed address in your router). From then on the Pi keeps the TV in step with
-**My art**:
+fixed address in your router). From then on the Pi keeps the TV holding the
+pictures of one **collection** in **My art**, the one marked *on the TV*:
 
-- A picture you add is sent to the TV, a few seconds each, and appears in
-  **My Photos** in Art Mode with no mat.
+- Your pictures are sorted into collections, named groups you make with
+  **New collection** (on the TV it gets a plain name; rename it from a phone or
+  computer). A picture can be in any number of them. **All** shows every
+  picture, and marks the ones not on the TV.
+- **Put on the TV**, on a collection, swaps it in: the pictures not in it are
+  taken off the TV and the ones in it are sent. Sending takes about 3 seconds a
+  picture, and the TV gives each picture sent a new number: FrameDrive stops
+  sending at 9,900 (what the TV does past 9,999 is unknown), and the question
+  before a swap says how many are left.
+- In a picture's own screen, **In collections** puts it in or takes it out of
+  each one. Taking a picture out of the collection on the TV takes it off the
+  TV but keeps it on the Pi. With a mouse, tick several and use **Add** or
+  **Take out of**.
+- A picture you add goes into the collection you are looking at, or, from
+  **All**, into the one on the TV, and is sent to the TV if that is where it is,
+  a few seconds each. It appears in **My Photos** in Art Mode with no mat.
 - A picture you delete is removed from the TV. One you crop again is replaced.
+- The first time, every picture there is goes into one collection, on the TV.
+  They are kept in `collections.json` in the data folder; if that file cannot
+  be read, the TV is left as it is and the page says why.
 - If the TV is off, the changes wait until it is on.
 - **Show on the TV** makes Art Mode choose a picture.
 - `FRAMEDRIVE_TV_WHITE` tones pictures down for the TV, for example
@@ -447,7 +464,7 @@ afterwards, write the card again, or log in and use `sudo nmtui`.
   because the Pi keeps the original and re-renders from it. The editor warns
   when a crop is zoomed in so far that it will look soft.
 - **Delete**: tick photos, then Delete; or open a photo and press Delete there.
-  It is removed from the TV too.
+  It is removed from the Pi, from every collection, and from the TV.
 - **Settings**: how new pictures are fitted to the screen, and **Shut down /
   Restart**. Use Shut down before unplugging the Pi; cutting power while it is
   running can damage the SD card.
@@ -457,7 +474,8 @@ afterwards, write the card again, or log in and use `sudo nmtui`.
 **Explore**, in the Art tab, searches open collections and adds pictures to *My art*.
 Open a result to see it in the crop editor, choose what the TV will show, and
 press **Add to my art**; or press **Add** on a tile to take it with the
-*New pictures* setting. It is then sent to the TV like any other photo.
+*New pictures* setting. It goes into the collection open in My art (or the
+one on the TV) like any other photo.
 
 | Collection | What is in it | Feeds to browse | Largest size it gives |
 |---|---|---|---|
@@ -521,7 +539,8 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | Piece | Runs as | Job |
 |---|---|---|
 | `framedrive-web.service` → `/opt/framedrive/framedrive_web.py` | `framedrive` (unprivileged, sandboxed) | The page and the library in `/var/lib/framedrive`: `masters/` (originals), `photos/` (display-sized, what the TV gets), `meta/` (each photo's crop) |
-| `tvart.py`, `frametv.py` (in the web process) | | Keep the TV's My Photos in step with the library, list and remove what the TV holds |
+| `tvart.py`, `frametv.py` (in the web process) | | Keep the TV's My Photos holding the collection on the TV, list and remove what the TV holds |
+| `albums.py` | | The collections, in `collections.json` in the data folder |
 | `sources.py` | | The collections in Explore |
 | `buses.py`, `transit.py` | | Fetch the timetable and live feeds, draw the bus map |
 | `weather.py`, `radar.py` | | Fetch the forecast and the alerts; draw the radar's map and fetch its frames |

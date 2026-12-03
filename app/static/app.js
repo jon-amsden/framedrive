@@ -107,9 +107,11 @@ function renderStatus() {
 }
 
 function renderGrid() {
+  renderAlbums();
+  const photos = shownPhotos();
   // Rebuild only when the list itself changed, so polling doesn't cause flicker.
   const chosen = chosenName();
-  const key = chosen + "|" + state.photos.map((p) => `${p.name}:${p.on_tv}`).join("|");
+  const key = `${albumView}|${chosen}|` + photos.map((p) => `${p.name}:${p.on_tv}`).join("|");
   if (key !== renderedKey) {
     renderedKey = key;
     const names = new Set(state.photos.map((p) => p.name));
@@ -118,7 +120,7 @@ function renderGrid() {
     const focusedAt = [...$("grid").children].findIndex((tile) => tile.contains(document.activeElement));
 
     $("grid").replaceChildren(
-      ...state.photos.map((photo) => {
+      ...photos.map((photo) => {
         const tile = document.createElement("div");
         tile.className = "tile";
         tile.dataset.name = photo.name;
@@ -146,19 +148,28 @@ function renderGrid() {
         });
 
         tile.append(open, box);
-        if (photo.on_tv === "waiting") {
+        const word = { waiting: "waiting for the TV", leaving: "leaving the TV" }[photo.on_tv];
+        if (word) {
           const tag = document.createElement("span");
           tag.className = "tag";
-          tag.textContent = "waiting for the TV";
+          tag.textContent = word;
           tile.append(tag);
         } else if (photo.name === chosen) {
           tile.append(chosenTag());
+        } else if (photo.on_tv === "off" && albumView === "all") {
+          // In All, the ones not in the collection on the TV are marked
+          tile.classList.add("off-tv");
+          const tag = document.createElement("span");
+          tag.className = "tag off";
+          tag.textContent = "not on the TV";
+          tile.append(tag);
         }
         return tile;
       })
     );
     $("empty").hidden = state.photos.length > 0;
-    $("grid-hint").hidden = state.photos.length === 0;
+    $("album-empty").hidden = !state.photos.length || photos.length > 0;
+    $("grid-hint").hidden = photos.length === 0;
     if (focusedAt >= 0) {
       const tiles = $("grid").children;
       const next = tiles[Math.min(focusedAt, tiles.length - 1)];
@@ -177,6 +188,202 @@ function renderSelection() {
   }
   $("selection").hidden = selected.size === 0;
   $("selected-count").textContent = `${selected.size} selected`;
+  const looking = albumById(albumView);
+  $("take-out").hidden = !looking;
+  $("take-out").textContent = looking ? `Take out of ${looking.name}` : "";
+  const options = albumList().filter((a) => a.id !== albumView);
+  const key = options.map((a) => a.id + a.name).join("|");
+  if ($("add-to").dataset.key !== key) {
+    $("add-to").dataset.key = key;
+    $("add-to").replaceChildren(...options.map((a) => new Option(`To ${a.name}`, a.id)));
+  }
+  $("add-to").hidden = $("add-to-go").hidden = options.length === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Collections: named groups of pictures; one is on the TV, and can be swapped
+// ---------------------------------------------------------------------------
+
+let albumView = recall("album") || "all";
+let albumsKey = "";
+const albumList = () => (state && state.collections && state.collections.collections) || [];
+const albumById = (id) => albumList().find((a) => a.id === id) || null;
+const albumOnTv = () => albumById(state.collections.on_tv);
+
+function shownPhotos() {
+  const looking = albumById(albumView);
+  if (!looking) return state.photos;
+  const members = new Set(looking.photos);
+  return state.photos.filter((p) => members.has(p.name));
+}
+
+// Where a picture added now goes: the collection looked at, or else the one on the TV.
+const addingTo = () => (albumById(albumView) ? albumView : "");
+
+function lookAt(id) {
+  albumView = albumById(id) ? id : "all";
+  remember("album", albumView);
+  selected.clear();
+  renderGrid();
+}
+
+function renderAlbums() {
+  if (albumView !== "all" && !albumById(albumView)) albumView = "all"; // deleted elsewhere
+  const onTvId = state.collections.on_tv;
+  const key = JSON.stringify([albumView, onTvId, state.photos.length,
+    albumList().map((a) => [a.id, a.name, a.photos.length])]);
+  if (key === albumsKey) return;
+  albumsKey = key;
+  const focusedAt = [...$("album-chips").children].indexOf(document.activeElement);
+  const chip = (id, name, count, onTv) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(id === albumView));
+    button.textContent = `${name} · ${count}`;
+    if (onTv) {
+      const mark = document.createElement("span");
+      mark.className = "on-tv";
+      mark.textContent = "on the TV";
+      button.append(mark);
+    }
+    button.addEventListener("click", () => lookAt(id));
+    return button;
+  };
+  $("album-chips").replaceChildren(
+    chip("all", "All", state.photos.length, false),
+    ...albumList().map((a) => chip(a.id, a.name, a.photos.length, a.id === onTvId)));
+  if (focusedAt >= 0) focusOn($("album-chips").children[Math.min(focusedAt, $("album-chips").children.length - 1)]);
+
+  const looking = albumById(albumView);
+  $("album-bar").hidden = !looking;
+  if (state.collections.error) {
+    $("album-bar").hidden = false;
+    $("album-status").textContent = state.collections.error;
+    for (const id of ["album-tv", "album-rename", "album-delete"]) $(id).hidden = true;
+    $("album-new").hidden = true;
+    return;
+  }
+  $("album-new").hidden = false;
+  if (!looking) return;
+  const onTv = looking.id === onTvId;
+  $("album-status").textContent = onTv
+    ? "This collection is on the TV. Pictures taken out of it leave the TV but stay here."
+    : "Not on the TV.";
+  $("album-tv").hidden = onTv;
+  $("album-rename").hidden = false;
+  $("album-delete").hidden = onTv;
+  if (document.activeElement && document.activeElement.hidden) focusFallback();
+}
+
+async function changeAlbums(change) {
+  try {
+    const reply = await postJson("/api/collections", change);
+    state.collections = reply.collections;
+    albumsKey = "";
+    renderGrid();
+    if (viewer.mode === "library") paintViewerAlbums();
+    refresh();
+    return reply;
+  } catch (error) {
+    tell(error.message);
+    return null;
+  }
+}
+
+// A name typed in a box: only with a keyboard, so not on the TV.
+function askName(current) {
+  return new Promise((resolve) => {
+    const dialog = $("namer");
+    $("namer-input").value = current || "";
+    dialog.returnValue = "";
+    dialog.onclose = () => resolve(dialog.returnValue === "ok" ? $("namer-input").value.trim() : "");
+    dialog.showModal();
+    $("namer-input").focus();
+    $("namer-input").select();
+  });
+}
+$("namer-cancel").addEventListener("click", () => $("namer").close(""));
+
+$("album-new").addEventListener("click", async () => {
+  // On the TV there is no keyboard: it gets a plain name, which a phone can change.
+  const name = tv ? "" : await askName("");
+  if (!tv && !name) return;
+  const reply = await changeAlbums({ do: "create", name });
+  if (reply) {
+    lookAt(reply.id);
+    focusOn([...$("album-chips").children].find((b) => b.getAttribute("aria-checked") === "true"));
+  }
+});
+$("album-rename").addEventListener("click", async () => {
+  const looking = albumById(albumView);
+  const name = looking && (await askName(looking.name));
+  if (name && name !== looking.name) changeAlbums({ do: "rename", id: looking.id, name });
+});
+$("album-delete").addEventListener("click", async () => {
+  const looking = albumById(albumView);
+  if (!looking) return;
+  const yes = await ask(`Delete the collection ${looking.name}? Its pictures stay in All.`, "Delete", { danger: true });
+  if (yes && (await changeAlbums({ do: "delete", id: looking.id }))) lookAt("all");
+});
+$("album-tv").addEventListener("click", async () => {
+  const looking = albumById(albumView);
+  if (!looking) return;
+  const members = new Set(looking.photos);
+  const sending = state.photos.filter((p) => members.has(p.name) && p.on_tv !== "yes" && p.on_tv !== "earlier").length;
+  const leaving = state.photos.filter((p) => !members.has(p.name) && (p.on_tv === "yes" || p.on_tv === "leaving")).length;
+  const left = state.tv.numbers_left;
+  let question = `Put ${looking.name} on the TV?`;
+  if (sending || leaving) {
+    const parts = [];
+    if (sending) parts.push(`${plural(sending, "picture")} sent to it`);
+    if (leaving) parts.push(`${plural(leaving, "picture")} taken off`);
+    question += ` That means ${parts.join(" and ")}`;
+    // about 3 s to send one, measured; taking off is quick
+    question += sending > 20 ? `, about ${Math.ceil(sending * 3 / 60)} minutes.` : ".";
+  }
+  if (sending && left != null) {
+    question += ` Every picture sent uses up one of the TV's picture numbers: ${left} are left.`;
+    if (sending > left) question += " That is not enough for them all: sending stops when they run out.";
+  }
+  if (await ask(question, "Put on the TV")) changeAlbums({ do: "tv", id: looking.id });
+});
+
+$("add-to-go").addEventListener("click", async () => {
+  const id = $("add-to").value;
+  const target = albumById(id);
+  if (!target) return;
+  if (await changeAlbums({ do: "add", id, names: [...selected] })) {
+    $("selected-count").textContent = `Added to ${target.name}`;
+  }
+});
+$("take-out").addEventListener("click", async () => {
+  const looking = albumById(albumView);
+  if (!looking) return;
+  if (await changeAlbums({ do: "remove", id: looking.id, names: [...selected] })) {
+    selected.clear();
+    renderSelection();
+  }
+});
+
+// In a picture's own screen: which collections it is in, one button each.
+function paintViewerAlbums() {
+  const box = $("viewer-albums");
+  box.hidden = viewer.mode !== "library" || !albumList().length;
+  if (box.hidden) return;
+  const focusedAt = [...$("viewer-album-chips").children].indexOf(document.activeElement);
+  const onTvId = state.collections.on_tv;
+  $("viewer-album-chips").replaceChildren(...albumList().map((a) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const inIt = a.photos.includes(viewer.name);
+    button.setAttribute("aria-pressed", String(inIt));
+    button.textContent = a.id === onTvId ? `${a.name} (on the TV)` : a.name;
+    button.addEventListener("click", () =>
+      changeAlbums({ do: inIt ? "remove" : "add", id: a.id, names: [viewer.name] }));
+    return button;
+  }));
+  if (focusedAt >= 0) focusOn($("viewer-album-chips").children[focusedAt]);
 }
 
 function renderAddress() {
@@ -312,6 +519,7 @@ async function uploadFiles(fileList) {
     const form = new FormData();
     form.append("file", file);
     form.append("frame", JSON.stringify(defaultFrame()));
+    form.append("collection", addingTo());
     try {
       await api("/api/upload", { method: "POST", body: form });
     } catch (error) {
@@ -2039,6 +2247,7 @@ function openViewer(item) {
   $("viewer-link").hidden = !item.page;
   $("viewer-link").textContent = source ? `View on ${source.name}` : "View source";
   $("viewer-delete").hidden = true;
+  $("viewer-albums").hidden = true;
   $("viewer").showModal();
   showPicture(
     item.thumb, item.preview,
@@ -2068,6 +2277,7 @@ async function openLibraryPhoto(name) {
   $("viewer-delete").hidden = false;
   const mine = state.photos.find((p) => p.name === name);
   $("viewer-show").hidden = !(mine && mine.on_tv === "yes");
+  paintViewerAlbums();
   $("viewer").showModal();
   showPicture(info.image, null, info.width / info.height, info.frame || { mode: "fill" });
   paintViewer();
@@ -2097,13 +2307,21 @@ function paintViewer() {
     if (failed) status.className = "note problem";
     status.textContent =
       progress === "adding" ? "Downloading and converting on the Pi…"
-      : progress === "added" ? "In My art. It is sent to the TV by itself."
+      : progress === "added" ? addedWhere()
       : failed ? progress : "";
   }
   // A button that has just been disabled cannot keep the highlight.
   if ($("viewer").open && $("viewer").contains(document.activeElement) && document.activeElement.disabled) {
     focusOn($("viewer-close"));
   }
+}
+
+function addedWhere() {
+  const into = albumById(addingTo()) || albumOnTv();
+  if (!into) return "In My art.";
+  return into.id === state.collections.on_tv
+    ? `In ${into.name}, which is on the TV: it is sent there by itself.`
+    : `In ${into.name}. That collection is not on the TV.`;
 }
 
 async function saveLibraryPhoto() {
@@ -2447,9 +2665,10 @@ function addPicture(item, framing) {
   const current = explore.status.get(itemKey(item));
   if (current === "adding" || current === "added") return;
   setStatus(item, "adding");
+  const collection = addingTo();
   importQueue = importQueue.then(async () => {
     try {
-      await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing });
+      await postJson("/api/explore/import", { source: item.source, id: item.id, frame: framing, collection });
       setStatus(item, "added");
       refresh();
     } catch (error) {
@@ -2670,7 +2889,7 @@ focusFallback.ifLost = () => {
 };
 
 const openDialog = () =>
-  ($("ask").open ? $("ask") : $("tvpic").open ? $("tvpic") : $("viewer").open ? $("viewer") : null);
+  ($("ask").open ? $("ask") : $("namer").open ? $("namer") : $("tvpic").open ? $("tvpic") : $("viewer").open ? $("viewer") : null);
 
 function controls(root) {
   return [...root.querySelectorAll('button, a[href], input, [tabindex="0"]')].filter(
@@ -2747,6 +2966,8 @@ function moveFocus(direction) {
 function goBack() {
   if ($("ask").open) {
     $("ask").close("no");
+  } else if ($("namer").open) {
+    $("namer").close("");
   } else if ($("tvpic").open) {
     $("tvpic").close();
   } else if ($("viewer").open) {
@@ -2771,7 +2992,7 @@ function goBack() {
 document.addEventListener("keydown", (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   const active = document.activeElement;
-  const typing = active && active.matches('input[type="search"]');
+  const typing = active && active.matches('input[type="search"], input[type="text"]');
 
   if (BACK_KEYS.has(event.key) || (tv && event.key === "Backspace" && !typing)) {
     if (goBack()) event.preventDefault();

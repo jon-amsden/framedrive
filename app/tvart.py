@@ -34,6 +34,7 @@ import threading
 import time
 from pathlib import Path
 
+import albums
 from frametv import MY_PHOTOS, ArtChannel, TVError, tv_power_state
 
 DATA = Path(os.environ.get("FRAMEDRIVE_DATA") or "/var/lib/framedrive")
@@ -141,16 +142,19 @@ class TV:
         """The library changed: look at the TV now rather than later."""
         self.wake.set()
 
-    def photo_state(self, name, size):
+    def photo_state(self, name, size, wanted=None):
         """Where a library photo stands: "yes" (on the TV), "earlier" (put
-        there by the older USB version), or "waiting"."""
+        there by the older USB version), "waiting" (to be sent), "leaving"
+        (to be taken off) or "off" (not in the collection on the TV).
+        `wanted` is albums.wanted(); None counts every photo as wanted."""
+        belongs = wanted is None or name in wanted
         with self.lock:
             mine = self.state["on_tv"].get(name)
             if mine and mine["size"] == size:
-                return "yes"
+                return "yes" if belongs else "leaving"
             if self.state["earlier"].get(name) == size:
                 return "earlier"
-        return "waiting"
+        return "waiting" if belongs else "off"
 
     def content_id(self, name):
         with self.lock:
@@ -173,7 +177,9 @@ class TV:
             else:
                 state, message = "ok", "TV is on"
             return {"state": state, "message": message, "waiting": self.waiting,
-                    "art_mode": self.art_mode, "showing": self.showing}
+                    "art_mode": self.art_mode, "showing": self.showing,
+                    # every picture sent takes a new number; sending stops at HIGHEST_NUMBER
+                    "numbers_left": max(0, HIGHEST_NUMBER - (self.state.get("top") or 0))}
 
     # --- talking to the TV
 
@@ -261,9 +267,18 @@ class TV:
             # A photo deleted here that the older version put on the TV cannot be found there: forget it.
             for name in [n for n in earlier if n not in photos]:
                 del earlier[name]
+        # Only the pictures of the collection on the TV belong there. If that cannot be
+        # told, take nothing off and send nothing new.
+        wanted = albums.wanted()
+        if wanted is None:
+            with self.lock:
+                self.waiting = 0
+            return photos, [], {}
+        with self.lock:
+            target = {n: s for n, s in photos.items() if n in wanted}
             remove = {name: v["id"] for name, v in on_tv.items()
-                      if photos.get(name) != v["size"] or v.get("look", "") != LOOK}
-            add = [name for name, size in photos.items()
+                      if target.get(name) != v["size"] or v.get("look", "") != LOOK}
+            add = [name for name, size in target.items()
                    if earlier.get(name) != size and (name not in on_tv or on_tv[name]["size"] != size
                                                      or on_tv[name].get("look", "") != LOOK)]
             self.waiting = len(add) + len(remove)

@@ -38,6 +38,16 @@
       <button type="button" data-pane="library" aria-current="page">My art</button>
       <button type="button" data-pane="explore" aria-current="false">Explore</button>
     </nav>
+    <section class="albums" aria-label="Collections">
+      <div id="album-chips" class="chips" role="radiogroup" aria-label="Collection to look at"></div>
+      <button id="album-new" type="button">New collection</button>
+    </section>
+    <section id="album-bar" class="album-bar" hidden>
+      <span id="album-status" class="album-status"></span>
+      <button id="album-tv" type="button" class="primary">Put on the TV</button>
+      <button id="album-rename" type="button" class="pointer-only">Rename</button>
+      <button id="album-delete" type="button" class="danger">Delete collection</button>
+    </section>
     <section class="toolbar">
       <label class="button primary pointer-only">
         Add photos
@@ -47,6 +57,9 @@
       <span class="spacer"></span>
       <span id="selection" hidden>
         <span id="selected-count"></span>
+        <select id="add-to" aria-label="Collection to add them to"></select>
+        <button id="add-to-go">Add</button>
+        <button id="take-out" hidden>Take out of this collection</button>
         <button id="delete" class="danger">Delete</button>
         <button id="clear">Clear</button>
       </span>
@@ -61,6 +74,10 @@
       <p class="pointer-only">No photos yet. Drop some here, use <b>Add photos</b>, or find some in <b>Explore</b>.</p>
       <p class="tv-only">No photos yet. Find some in <b>Explore</b>, or add your own from a phone or computer<span class="address-clause"></span>.</p>
     </div>
+    <p id="album-empty" class="empty" hidden>
+      Nothing in this collection yet. Open a picture and choose this collection under <b>In collections</b><span class="pointer-only">,
+      or select pictures in <b>All</b> and use <b>Add</b></span>.
+    </p>
     <p id="grid-hint" class="note grid-hint" hidden>
       Each photo is exactly the size of the TV screen, so it needs no mat.
       <span class="pointer-only">Click one to change how it is cropped.</span>
@@ -299,6 +316,10 @@
       <p id="frame-note" class="note"></p>
       <h2 id="viewer-title"></h2>
       <p id="viewer-meta" class="note"></p>
+      <div id="viewer-albums" class="viewer-albums" hidden>
+        <span class="note">In collections</span>
+        <div id="viewer-album-chips" class="chips"></div>
+      </div>
       <div class="viewer-actions">
         <button id="viewer-add" class="primary" autofocus>Add to my art</button>
         <button id="viewer-show" hidden>Show on the TV</button>
@@ -316,6 +337,17 @@
       <button id="ask-yes" class="primary"></button>
       <button id="ask-no" autofocus>Cancel</button>
     </div>
+  </dialog>
+
+  <dialog id="namer" class="ask" aria-labelledby="namer-label">
+    <form id="namer-form" method="dialog">
+      <label id="namer-label" for="namer-input">Name of the collection</label>
+      <input id="namer-input" type="text" maxlength="40" autocomplete="off" required>
+      <div class="row">
+        <button id="namer-ok" class="primary" value="ok">OK</button>
+        <button id="namer-cancel" type="button">Cancel</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="tvpic" class="ask tvpic" aria-labelledby="tvpic-title">

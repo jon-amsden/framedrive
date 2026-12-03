@@ -35,6 +35,7 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory
 from PIL import Image, ImageOps
 
+import albums
 import buses
 import ecobee
 import health
@@ -372,6 +373,7 @@ def add_picture(im, label, raw_frame):
 
 
 def delete_photo(name):
+    albums.forget([name])
     meta = read_meta(name)
     removed = remove(PHOTOS / name)
     remove(THUMBS / name)
@@ -433,6 +435,11 @@ def drive_full(exc):
     return jsonify(error=str(exc)), 507
 
 
+@app.errorhandler(albums.AlbumError)
+def album_error(exc):
+    return jsonify(error=str(exc)), 400
+
+
 @app.errorhandler(sources.SourceError)
 def source_error(exc):
     return jsonify(error=str(exc)), 502
@@ -480,10 +487,16 @@ def address():
 @app.get("/api/state")
 def state():
     photos = library()
+    try:
+        collections = albums.snapshot()
+    except albums.AlbumError as exc:
+        collections = {"collections": [], "on_tv": None, "error": str(exc)}
+    wanted = albums.wanted()
     for p in photos:
-        p["on_tv"] = tvart.TELEVISION.photo_state(p["name"], p["size"])
+        p["on_tv"] = tvart.TELEVISION.photo_state(p["name"], p["size"], wanted)
     return jsonify(
         photos=photos,
+        collections=collections,
         used=sum(p["size"] for p in photos),
         free=max(0, shutil.disk_usage(DATA).free - MIN_FREE_BYTES),
         tv=tvart.TELEVISION.summary(),
@@ -531,6 +544,7 @@ def upload():
         name, duplicate = add_picture(
             im, Path(upload_file.filename).stem, frame_from_form(request.form.get("frame"))
         )
+    albums.add_new(name, request.form.get("collection"))
     return jsonify(name=name, duplicate=duplicate)
 
 
@@ -577,6 +591,7 @@ def set_frame(name):
             im, stem, normalize_frame(raw_frame, im.size), master_name, master_bytes, replacing=name
         )
         if new_name != name:
+            albums.renamed(name, new_name)
             remove(PHOTOS / name)
             remove(THUMBS / name)
             remove(META / f"{name}.json")
@@ -594,6 +609,34 @@ def delete():
         removed = sum(delete_photo(name) for name in names)
     tvart.TELEVISION.kick()
     return jsonify(removed=removed)
+
+
+@app.post("/api/collections")
+def collections_change():
+    """Make, rename, delete or fill a collection, or put one on the TV."""
+    body = request.get_json(silent=True) or {}
+    action, cid = body.get("do"), body.get("id")
+    names = body.get("names") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) and NAME_RE.match(n) for n in names):
+        return jsonify(error="Expected a list of photo names"), 400
+    if action == "create":
+        cid = albums.create(body.get("name"))
+    elif not isinstance(cid, str):
+        return jsonify(error="Which collection?"), 400
+    elif action == "rename":
+        albums.rename(cid, body.get("name"))
+    elif action == "delete":
+        albums.delete(cid)
+    elif action == "tv":
+        albums.put_on_tv(cid)
+    elif action == "add":
+        albums.change(cid, add=names)
+    elif action == "remove":
+        albums.change(cid, remove=names)
+    else:
+        return jsonify(error="Unknown change"), 400
+    tvart.TELEVISION.kick()
+    return jsonify(id=cid, collections=albums.snapshot())
 
 
 @app.post("/api/sync")
@@ -659,16 +702,13 @@ def tv_show():
 @app.post("/api/tv/delete")
 def tv_delete():
     """Remove pictures from the TV. A library photo removed this way stays in
-    the library, so it is deleted there too: otherwise it would be sent again."""
+    the library but leaves the collection on the TV, so it is not sent again."""
     ids = tv_ids()
     if not ids:
         return jsonify(error="Expected pictures that are on the TV"), 400
     names = {row["id"]: row["name"] for row in tvart.TELEVISION.contents() if row["name"]}
+    albums.take_off_tv([names[i] for i in ids if names.get(i)])
     tvart.TELEVISION.delete(ids)
-    with PROCESS_LOCK:
-        for content_id in ids:
-            if names.get(content_id):
-                delete_photo(names[content_id])
     return jsonify(removed=len(ids))
 
 
@@ -939,6 +979,7 @@ def explore_import():
             except (sources.SourceError, BadImage):
                 if attempt == len(urls) - 1:
                     raise
+    albums.add_new(name, body.get("collection"))
     return jsonify(name=name, duplicate=duplicate)
 
 
