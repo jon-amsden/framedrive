@@ -13,6 +13,7 @@
     <div class="brand"><span class="mark" aria-hidden="true"></span>FrameDrive</div>
     <nav class="tabs" role="tablist">
       <button id="tab-art" role="tab" aria-controls="view-library" aria-selected="true">Art</button>
+      <button id="tab-videos" role="tab" aria-controls="view-videos" aria-selected="false" hidden>Videos</button>
       <button id="tab-weather" role="tab" aria-controls="view-weather" aria-selected="false">Weather</button>
       <button id="tab-buses" role="tab" aria-controls="view-buses" aria-selected="false">Transit</button>
       <button id="tab-traffic" role="tab" aria-controls="view-traffic" aria-selected="false">Traffic</button>
@@ -123,6 +124,27 @@
     <p id="explore-message" class="empty" hidden></p>
     <div id="results" class="results"></div>
     <div class="more"><button id="more" hidden>More results</button></div>
+  </main>
+
+  <main id="view-videos" role="tabpanel" aria-labelledby="tab-videos" hidden>
+    <p id="videos-message" class="empty" hidden></p>
+    <section id="videos-home" class="videos-home">
+      <section id="videos-carry" hidden>
+        <h2 class="videos-heading">Carry on watching</h2>
+        <div id="videos-carry-grid" class="video-grid"></div>
+      </section>
+      <h2 class="videos-heading">Channels</h2>
+      <div id="videos-channels" class="channel-grid"></div>
+    </section>
+    <section id="videos-channel" hidden>
+      <div class="videos-head">
+        <button id="videos-back" type="button">All channels</button>
+        <h2 id="videos-channel-name"></h2>
+        <span id="videos-count" class="note"></span>
+      </div>
+      <div id="videos-lists" class="chips" role="radiogroup" aria-label="Playlist"></div>
+      <div id="videos-grid" class="video-grid"></div>
+    </section>
   </main>
 
   <main id="view-buses" class="screen" role="tabpanel" aria-labelledby="tab-buses" hidden>
@@ -426,6 +448,29 @@
     <span id="rest-clock" class="rest-clock"></span>
     <p>Resting, so nothing is fetched. Press any button.</p>
   </div>
+  <div id="player" class="player" hidden>
+    <video id="player-video" preload="auto" playsinline></video>
+    <div id="player-bar" class="player-bar">
+      <div class="player-title"><b id="player-name"></b><span id="player-from"></span><button id="player-close" type="button" class="pointer-only">Close</button></div>
+      <div class="player-track"><div id="player-done"></div></div>
+      <div class="player-times">
+        <span id="player-time"></span>
+        <span class="player-hint tv-only">OK pauses · ◀ ▶ ten seconds · Back stops</span>
+        <span id="player-length"></span>
+      </div>
+    </div>
+    <span id="player-paused" class="player-paused" hidden>Paused</span>
+    <div id="player-next" class="player-next" hidden>
+      <span class="note">Up next <span id="player-count"></span></span>
+      <b id="player-next-name"></b>
+      <div class="row">
+        <button id="player-next-go" type="button" class="primary">Play now</button>
+        <button id="player-next-stop" type="button">Back to the channel</button>
+      </div>
+    </div>
+    <p id="player-problem" class="player-problem" hidden></p>
+  </div>
+
   <script src="/static/app.js?v={{v}}"></script>
 </body>
 </html>

@@ -514,6 +514,7 @@ async function refresh() {
     renderStatus();
     renderGrid();
     renderAddress();
+    $("tab-videos").hidden = !state.videos;
     restIfUnseen();
     // A weather alert in force shows on the Weather tab, whichever screen is open.
     const alert = (state.alerts || [])[0];
@@ -725,6 +726,7 @@ function stopScreens() {
   showPlanes(false);
   showSky(false);
   showPlaces(false);
+  showVideos(false);
 }
 
 function restIfUnseen() {
@@ -757,7 +759,7 @@ window.addEventListener("pointerdown", wakeForPress, true);
 // Tabs
 // ---------------------------------------------------------------------------
 
-const VIEWS = ["library", "explore", "buses", "weather", "traffic", "planes", "sky", "places", "pi", "settings"];
+const VIEWS = ["library", "explore", "videos", "buses", "weather", "traffic", "planes", "sky", "places", "pi", "settings"];
 // Your pictures and Explore are two halves of the one Art tab.
 const ART = ["library", "explore"];
 const tabFor = (view) => $(ART.includes(view) ? "tab-art" : `tab-${view}`);
@@ -783,6 +785,7 @@ function showView(name) {
   showPlanes(name === "planes");
   showSky(name === "sky");
   showPlaces(name === "places");
+  showVideos(name === "videos");
   if (name === "settings") startHome();
 }
 for (const view of VIEWS) if (!ART.includes(view)) $(`tab-${view}`).addEventListener("click", () => showView(view));
@@ -3558,6 +3561,8 @@ function goBack() {
     focusOn(keyboard.input);
   } else if (!tv) {
     return false;
+  } else if (currentView === "videos" && videoView.channel && !header.contains(document.activeElement)) {
+    loadVideoHome({ focus: true });
   } else if (!header.contains(document.activeElement)) {
     window.scrollTo(0, 0);
     focusOn(tabFor(currentView));
@@ -3627,6 +3632,396 @@ document.addEventListener("keydown", (event) => {
     }
   }
 }, true);
+
+// ---------------------------------------------------------------------------
+// Videos: the household's video library, like YouTube without the rest of
+// YouTube. Channels, then a channel's videos in the order a parent chose (or
+// one of its playlists), then the video full-screen. On the TV the remote
+// drives the player: OK pauses, left and right skip ten seconds, Back stops.
+// Where a video was stopped is kept on the Pi, so it carries on from there.
+// ---------------------------------------------------------------------------
+
+const videoView = { channel: null, list: "all", home: null };
+const player = { video: null, list: [], open: false, saved: 0, beat: 0, barTimer: null, nextTimer: null, ended: false };
+
+function clockTime(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+const pictureOf = (id) => `/videos/picture/${encodeURIComponent(id)}.jpg`;
+
+function videoTile(video, { showFrom = false } = {}) {
+  const tile = document.createElement("button");
+  tile.type = "button";
+  tile.className = "video-tile";
+  tile.dataset.id = video.id;
+  const pic = document.createElement("span");
+  pic.className = "video-pic";
+  const img = document.createElement("img");
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = pictureOf(video.id);
+  img.addEventListener("error", () => img.remove(), { once: true });
+  pic.append(img);
+  if (video.duration) {
+    const length = document.createElement("span");
+    length.className = "video-length";
+    length.textContent = clockTime(video.duration);
+    pic.append(length);
+  }
+  if (video.at && video.duration) {
+    const bar = document.createElement("span");
+    bar.className = "video-progress";
+    bar.style.setProperty("--done", `${Math.min(100, (100 * video.at) / video.duration)}%`);
+    pic.append(bar);
+  }
+  if (video.watched && !video.at) tile.classList.add("watched");
+  const title = document.createElement("b");
+  title.textContent = video.title;
+  const under = document.createElement("small");
+  under.textContent = [showFrom && video.channel_name, video.watched && !video.at ? "Watched" : ""]
+    .filter(Boolean).join(" · ");
+  tile.append(pic, title, under);
+  return tile;
+}
+
+function videosMessage(text) {
+  $("videos-message").textContent = text || "";
+  $("videos-message").hidden = !text;
+}
+
+async function loadVideoHome({ focus = false } = {}) {
+  videoView.channel = null;
+  $("videos-channel").hidden = true;
+  $("videos-home").hidden = false;
+  try {
+    const home = await api("/api/videos");
+    if (currentView !== "videos" || videoView.channel) return;
+    videoView.home = home;
+    videosMessage(home.channels.length ? "" : "No channels on the TV yet. A parent adds them in the library app.");
+    $("videos-carry").hidden = !home.carry_on.length;
+    $("videos-carry-grid").replaceChildren(...home.carry_on.map((video) => {
+      const tile = videoTile(video, { showFrom: true });
+      tile.addEventListener("click", async () => {
+        try {
+          const channel = await api(`/api/videos/${video.channel}`);
+          playVideo(channel.videos.find((v) => v.id === video.id) || video, channel.videos, channel.name);
+        } catch (error) {
+          videosMessage(error.message);
+        }
+      });
+      return tile;
+    }));
+    $("videos-channels").replaceChildren(...home.channels.map((channel) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "channel-card";
+      card.dataset.id = channel.id;
+      const pic = document.createElement("span");
+      pic.className = "video-pic";
+      if (channel.picture) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.src = pictureOf(channel.picture);
+        img.addEventListener("error", () => img.remove(), { once: true });
+        pic.append(img);
+      }
+      const name = document.createElement("b");
+      name.textContent = channel.name;
+      const line = document.createElement("small");
+      line.textContent = [plural(channel.videos, "video"), channel.unwatched ? `${channel.unwatched} not watched yet` : ""]
+        .filter(Boolean).join(" · ");
+      card.append(pic, name, line);
+      card.addEventListener("click", () => openChannel(channel.id));
+      return card;
+    }));
+    if (focus && tv) focusOn($("videos-carry-grid").firstElementChild || $("videos-channels").firstElementChild);
+    else if (tv) focusFallback.ifLost();
+  } catch (error) {
+    videosMessage(error.message);
+  }
+}
+
+async function openChannel(id, { list = "all", focusId = null } = {}) {
+  videoView.channel = { id, name: "", videos: [], playlists: [] };
+  videoView.list = list;
+  $("videos-home").hidden = true;
+  $("videos-channel").hidden = false;
+  $("videos-grid").replaceChildren();
+  $("videos-lists").replaceChildren();
+  $("videos-channel-name").textContent = "";
+  $("videos-count").textContent = "";
+  try {
+    const channel = await api(`/api/videos/${id}`);
+    if (!videoView.channel || videoView.channel.id !== id) return;
+    videoView.channel = channel;
+    videosMessage("");
+    $("videos-channel-name").textContent = channel.name;
+    paintChannel(focusId);
+  } catch (error) {
+    videosMessage(error.message);
+    if (tv) focusOn($("videos-back"));
+  }
+}
+
+function channelList() {
+  const channel = videoView.channel;
+  const playlist = channel.playlists.find((p) => String(p.id) === String(videoView.list));
+  if (!playlist) return channel.videos;
+  const byId = new Map(channel.videos.map((v) => [v.id, v]));
+  return playlist.videos.map((id) => byId.get(id)).filter(Boolean);
+}
+
+function paintChannel(focusId = null) {
+  const channel = videoView.channel;
+  const chip = (value, label) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(String(value) === String(videoView.list)));
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      videoView.list = value;
+      paintChannel();
+      focusOn([...$("videos-lists").children].find((b) => b.getAttribute("aria-checked") === "true"));
+    });
+    return button;
+  };
+  $("videos-lists").hidden = !channel.playlists.length;
+  $("videos-lists").replaceChildren(
+    chip("all", "All videos"),
+    ...channel.playlists.map((p) => chip(p.id, `${p.name} · ${p.videos.length}`)),
+  );
+  const list = channelList();
+  const left = list.filter((v) => !v.watched).length;
+  $("videos-count").textContent = `${plural(list.length, "video")}${left && left < list.length ? `, ${left} not watched yet` : ""}`;
+  $("videos-grid").replaceChildren(...list.map((video) => {
+    const tile = videoTile(video);
+    tile.addEventListener("click", () => playVideo(video, list, channel.name));
+    return tile;
+  }));
+  if (!list.length) videosMessage("Nothing in this channel is ready to watch yet.");
+  if (focusId !== false && tv) {
+    // Back on the one just watched, else the first not watched yet: where you would carry on.
+    const tiles = [...$("videos-grid").children];
+    const target = (focusId && tiles.find((t) => t.dataset.id === focusId))
+      || tiles.find((t, i) => !list[i].watched || list[i].at) || tiles[0];
+    if (target) focusOn(target);
+  }
+}
+
+function showVideos(on) {
+  if (!on) {
+    if (player.open) pausePlayer();
+    return;
+  }
+  if (player.open) return;
+  if (videoView.channel) openChannel(videoView.channel.id, { list: videoView.list });
+  else loadVideoHome();
+}
+
+$("videos-back").addEventListener("click", () => loadVideoHome({ focus: true }));
+
+// --- the player
+
+function postStopped() {
+  const { video } = player;
+  const v = $("player-video");
+  if (!video || !v.duration) return;
+  player.saved = Date.now();
+  video.at = v.currentTime;
+  postJson(`/api/videos/${video.channel}/${encodeURIComponent(video.id)}/stopped`, {
+    at: v.currentTime, length: v.duration,
+  }).catch(() => {});
+}
+
+function showBar(stay = false) {
+  $("player").classList.add("bar");
+  clearTimeout(player.barTimer);
+  if (!stay && !$("player-video").paused) {
+    player.barTimer = setTimeout(() => $("player").classList.remove("bar"), 4000);
+  }
+}
+
+function paintBar() {
+  const v = $("player-video");
+  $("player-time").textContent = clockTime(v.currentTime);
+  $("player-length").textContent = v.duration ? clockTime(v.duration) : "";
+  $("player-done").style.width = v.duration ? `${(100 * v.currentTime) / v.duration}%` : "0";
+}
+
+function playVideo(video, list, channelName) {
+  clearTimeout(player.nextTimer);
+  player.video = video;
+  player.list = list;
+  player.channelName = channelName;
+  player.ended = false;
+  player.open = true;
+  const v = $("player-video");
+  v.controls = !tv;
+  $("player").hidden = false;
+  $("player-next").hidden = true;
+  $("player-problem").hidden = true;
+  $("player-paused").hidden = true;
+  $("player-name").textContent = video.title;
+  $("player-from").textContent = [channelName, video.from && video.from !== channelName ? video.from : ""]
+    .filter(Boolean).join(" · ");
+  document.body.classList.add("watching");
+  v.poster = pictureOf(video.id);
+  v.src = `/videos/file/${encodeURIComponent(video.id)}.mp4`;
+  const start = video.at && (!video.duration || video.duration - video.at >= Math.min(20, video.duration * 0.1)) ? video.at : 0;
+  v.addEventListener("loadedmetadata", () => { if (start) v.currentTime = start; }, { once: true });
+  v.play().catch(() => {}); // a phone may want a tap first: its own controls are there
+  showBar();
+  paintBar();
+}
+
+function pausePlayer() {
+  const v = $("player-video");
+  if (!v.paused) v.pause();
+}
+
+function togglePause() {
+  const v = $("player-video");
+  if (v.paused) v.play().catch(() => {});
+  else v.pause();
+}
+
+function skip(seconds) {
+  const v = $("player-video");
+  if (!v.duration) return;
+  v.currentTime = clamp(v.currentTime + seconds, 0, Math.max(0, v.duration - 0.5));
+  paintBar();
+  showBar();
+}
+
+function closePlayer() {
+  if (!player.open) return;
+  const v = $("player-video");
+  if (!player.ended) postStopped();
+  clearTimeout(player.nextTimer);
+  clearTimeout(player.barTimer);
+  v.pause();
+  v.removeAttribute("src");
+  v.load(); // lets go of the stream
+  player.open = false;
+  $("player").hidden = true;
+  $("player").classList.remove("bar");
+  document.body.classList.remove("watching");
+  const was = player.video;
+  player.video = null;
+  // Back where the video was chosen, on it, with what was watched brought up to date.
+  if (videoView.channel && currentView === "videos") openChannel(videoView.channel.id, { list: videoView.list, focusId: was && was.id });
+  else if (currentView === "videos") loadVideoHome({ focus: true });
+}
+
+function upNext() {
+  const at = player.list.findIndex((v) => v.id === player.video.id);
+  return at >= 0 ? player.list[at + 1] || null : null;
+}
+
+function offerNext() {
+  const next = upNext();
+  $("player-next").hidden = false;
+  $("player").classList.add("bar");
+  if (!next) {
+    $("player-next-name").textContent = "That was the last one.";
+    $("player-count").textContent = "";
+    $("player-next-go").hidden = true;
+    focusOn($("player-next-stop"));
+    return;
+  }
+  $("player-next-go").hidden = false;
+  $("player-next-name").textContent = next.title;
+  focusOn($("player-next-go"));
+  let left = 10;
+  const count = () => {
+    $("player-count").textContent = `in ${left}`;
+    if (left-- <= 0) playVideo(next, player.list, player.channelName);
+    else player.nextTimer = setTimeout(count, 1000);
+  };
+  count();
+}
+
+$("player-next-go").addEventListener("click", () => {
+  const next = upNext();
+  if (next) playVideo(next, player.list, player.channelName);
+});
+$("player-next-stop").addEventListener("click", closePlayer);
+$("player-close").addEventListener("click", closePlayer);
+
+{
+  const v = $("player-video");
+  v.addEventListener("timeupdate", () => {
+    paintBar();
+    if (!player.open || v.paused) return;
+    lastPress = Date.now(); // watching counts as being looked at: the page does not rest
+    if (Date.now() - player.saved > 15000) postStopped();
+    if (tv && Date.now() - player.beat > 60000) {
+      player.beat = Date.now();
+      postJson("/api/videos/playing", {}).catch(() => {});
+    }
+  });
+  v.addEventListener("play", () => { $("player-paused").hidden = true; showBar(); });
+  v.addEventListener("pause", () => {
+    if (!player.open || player.ended) return;
+    $("player-paused").hidden = false;
+    showBar(true);
+    postStopped();
+  });
+  v.addEventListener("ended", () => {
+    const { video } = player;
+    player.ended = true;
+    $("player-paused").hidden = true;
+    postJson(`/api/videos/${video.channel}/${encodeURIComponent(video.id)}/stopped`, { at: v.duration, length: v.duration }).catch(() => {});
+    postJson(`/api/videos/${video.channel}/${encodeURIComponent(video.id)}/watched`, { watched: true }).catch(() => {});
+    video.watched = true;
+    video.at = 0;
+    offerNext();
+  });
+  v.addEventListener("error", () => {
+    if (!player.open || !v.getAttribute("src")) return;
+    $("player-problem").textContent = "This video would not play. Back goes to the channel.";
+    $("player-problem").hidden = false;
+    showBar(true);
+  });
+}
+
+// The remote, while a video is on: before the rest of the page sees the press.
+window.addEventListener("keydown", (event) => {
+  if (!player.open || event.altKey || event.ctrlKey || event.metaKey) return;
+  const back = BACK_KEYS.has(event.key) || (tv && event.key === "Backspace");
+  if (!$("player-next").hidden) {
+    // Up next: the two buttons, and Back. OK presses the highlighted button as usual.
+    if (back) closePlayer();
+    else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      clearTimeout(player.nextTimer);
+      $("player-count").textContent = "";
+      const go = $("player-next-go");
+      focusOn(event.key === "ArrowLeft" && !go.hidden ? go : $("player-next-stop"));
+    } else return; // OK is the highlighted button's own click
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (!tv && !back) return; // a phone or computer uses the video's own controls
+  if (back) closePlayer();
+  else if (event.key === "Enter" || event.key === " " || event.key === "MediaPlayPause") { togglePause(); showBar(); }
+  else if (event.key === "MediaPlay") $("player-video").play().catch(() => {});
+  else if (event.key === "MediaPause") pausePlayer();
+  else if (event.key === "MediaStop") closePlayer();
+  else if (event.key === "ArrowLeft" || event.key === "MediaRewind") skip(-10);
+  else if (event.key === "ArrowRight" || event.key === "MediaFastForward") skip(10);
+  else if (event.key === "ArrowUp" || event.key === "ArrowDown") showBar();
+  else return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+$("player").addEventListener("pointermove", () => showBar());
 
 // The time, in the corner of every screen on the TV.
 function tick() {

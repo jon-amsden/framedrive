@@ -19,6 +19,11 @@ until (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; do
   sleep 1
 done
 
+# Sound for videos goes to the TV over HDMI: with no sound server on the Pi, the
+# browser's own choice is the headphone socket. FRAMEDRIVE_SOUND names another ALSA
+# device (aplay -L lists them).
+SOUND="${FRAMEDRIVE_SOUND:-hdmi:CARD=vc4hdmi0,DEV=0}"
+
 BROWSER="$(command -v chromium || command -v chromium-browser)" || {
   echo "framedrive-kiosk: chromium is not installed" >&2
   exit 1
@@ -47,5 +52,7 @@ exec "$BROWSER" \
   --enable-low-end-device-mode \
   --disable-rgba-4444-textures \
   --disk-cache-size=67108864 \
+  --alsa-output-device="$SOUND" \
+  --autoplay-policy=no-user-gesture-required \
   ${FRAMEDRIVE_KIOSK_FLAGS:-} \
   "$URL"

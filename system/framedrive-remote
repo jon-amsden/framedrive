@@ -37,6 +37,13 @@ BUTTONS = {
     0x0D: "KEY_ESC",  # Exit
     0x2B: "KEY_ENTER",  # Enter
     **{0x20 + digit: f"KEY_{digit}" for digit in range(10)},
+    # The media buttons, for the Videos screen's player.
+    0x44: "KEY_PLAYCD",  # Play
+    0x45: "KEY_STOPCD",  # Stop
+    0x46: "KEY_PAUSECD",  # Pause
+    0x48: "KEY_REWIND",
+    0x49: "KEY_FASTFORWARD",
+    0x61: "KEY_PLAYPAUSE",  # Play/Pause
 }
 # "Vendor Remote Button Down" (opcode 0x8A): Samsung sends its Return button
 # this way rather than as a standard button.

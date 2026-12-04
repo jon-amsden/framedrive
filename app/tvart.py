@@ -22,7 +22,7 @@ picture it already holds: a TV has been seen to hand a new picture the number
 of an existing one, which was then gone. If that happens here, loading stops.
 
 It also puts the TV back into Art Mode when it has shown the Pi's page for
-FRAMEDRIVE_IDLE_MINUTES (5) with no press of the remote. framedrive-remote,
+FRAMEDRIVE_IDLE_MINUTES (5) with no press of the remote and no video playing. framedrive-remote,
 which hears the remote and the TV's input changes, keeps the facts for that in
 REMOTE_STATE.
 """
@@ -98,6 +98,7 @@ class TV:
         self.listed = (0.0, [])
         self.started = False
         self.match_key = None  # what the last matching looked at, so it is not repeated
+        self.played = 0.0  # when the page last said a video was playing (Unix time)
         self.prints = {}  # library photo -> (size, fingerprint)
 
     # --- what is remembered between runs
@@ -142,6 +143,10 @@ class TV:
     def kick(self):
         """The library changed: look at the TV now rather than later."""
         self.wake.set()
+
+    def playing(self):
+        """A video is playing on the Pi's page: as good as a press of the remote."""
+        self.played = time.time()
 
     def photo_state(self, name, size, wanted=None):
         """Where a library photo stands: "yes" (on the TV), "earlier" (put
@@ -402,7 +407,7 @@ class TV:
             try:
                 remote = json.loads(REMOTE_STATE.read_text())
                 showing = remote["showing"] is True
-                touched = max(float(remote["since"]), float(remote["pressed"]))
+                touched = max(float(remote["since"]), float(remote["pressed"]), self.played)
             except (OSError, ValueError, KeyError, TypeError):
                 continue  # no remote service (no screen on HDMI): nothing to time
             if not showing or touched <= done or time.time() - touched < IDLE_MINUTES * 60:

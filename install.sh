@@ -248,6 +248,18 @@ if ! grep -q '^FRAMEDRIVE_THERMOSTAT_FROM=' /etc/framedrive.conf; then
 FRAMEDRIVE_THERMOSTAT_FROM=
 EOF
 fi
+if ! grep -q '^FRAMEDRIVE_VIDEOS=' /etc/framedrive.conf; then
+  cat >>/etc/framedrive.conf <<EOF
+
+# Optional: the "player" address of a video library on your network (tv-downloader's
+# /player/, e.g. https://tv.example.home/player). Adds the Videos screen: its channels,
+# played full-screen with the remote. Empty = no Videos screen.
+FRAMEDRIVE_VIDEOS=
+# The certificate authority that library's https address is signed by, if the Pi does
+# not already trust it (a file on the Pi, e.g. /etc/framedrive-videos-ca.crt).
+FRAMEDRIVE_VIDEOS_CA=
+EOF
+fi
 # Settings of the USB-drive version that nothing reads any more.
 sed -i -E '/^FRAMEDRIVE_(IMAGE_SIZE_MB|AUTO_IMPORT|BUS_EVERY|BUS_MINUTES)=/d' /etc/framedrive.conf
 

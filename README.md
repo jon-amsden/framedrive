@@ -15,6 +15,7 @@ phone / laptop ──Wi-Fi──▶ the same page in a browser
 | Screen | What it is |
 |---|---|
 | **Art** | Two halves. **My art** is your library on the Pi, sorted into collections: the one you put on the TV is what Art Mode has, and you can swap it for another. Pictures that reached the TV some other way are listed under it, to show or remove. **Explore** finds pictures to add in open collections: museums, Wikimedia, NASA and more |
+| **Videos** | Your own video library's channels, like YouTube without the rest of YouTube: a channel's videos in the order you chose, its playlists, carry on where you stopped, and the next one plays by itself |
 | **Weather** | Now, the next day, the week, a radar loop, any official alert in force, and inside from the thermostat |
 | **Transit** | A map of the buses on your routes, and when the next ones reach your stops |
 | **Traffic** | The roads coloured by how fast they are moving, at three scales, with your city's road closures marked |
@@ -383,6 +384,27 @@ now. On the TV the remote's Return comes back. A third part on a line, after
 another `|`, replaces the search words, or is opened as is if it is a web
 address. `FRAMEDRIVE_PLACES_SEARCH` changes the search engine.
 
+## Videos
+
+The channels of a video library on your own network, played full-screen on the
+TV with the remote: OK pauses, left and right skip ten seconds, Return stops.
+A channel's videos are in the order chosen in the library, with its playlists as
+chips above them. Where each video was stopped is kept on the Pi, and the home
+screen starts with those to carry on watching. At the end of a video the next one
+starts after ten seconds, and the library is told it was watched. While a video
+plays, the TV does not go back to Art Mode.
+
+The library is tv-downloader, a separate app on a home server that downloads the videos a parent picks and lists
+only those a parent has checked and put on the TV. Set `FRAMEDRIVE_VIDEOS` to its
+player address (its `/player/` path); the Pi passes the pictures and videos on to
+the page, so a phone or computer can watch them too. If the library's https
+address is signed by your own certificate authority, put its certificate on the
+Pi and name the file in `FRAMEDRIVE_VIDEOS_CA`. With no address the Videos tab
+is not shown.
+
+Sound goes to the TV over HDMI (`FRAMEDRIVE_SOUND`, in the kiosk's environment,
+names another ALSA device).
+
 ## Pi
 
 The Pi's temperature, how busy its processor is, its memory, its Wi-Fi
@@ -534,7 +556,8 @@ In `/etc/framedrive.conf`. After editing: `sudo systemctl restart framedrive-web
 | `FRAMEDRIVE_PASSWORD` | Optional password for the web page; any username. Sent unencrypted over your network. Not asked for on the TV screen. |
 | `FRAMEDRIVE_SCREEN` | `on` or `off`: show the page on the TV screen over HDMI. Run `sudo ./install.sh` again after changing it. |
 | `FRAMEDRIVE_TV_ADDRESS` | The TV's address on your network, for [Art Mode pictures](#pictures-for-art-mode). Empty: the Pi never contacts the TV. |
-| `FRAMEDRIVE_IDLE_MINUTES` | Minutes the Pi's page may sit on screen untouched before the TV goes back to Art Mode, 5 by default. `0`: never. |
+| `FRAMEDRIVE_IDLE_MINUTES` | Minutes the Pi's page may sit on screen untouched before the TV goes back to Art Mode, 5 by default (a playing video counts as a touch). `0`: never. |
+| `FRAMEDRIVE_VIDEOS`, `FRAMEDRIVE_VIDEOS_CA` | A video library's player address for [Videos](#videos), and the certificate authority its https address is signed by, if the Pi does not trust it already. Empty: no Videos tab. |
 | `FRAMEDRIVE_BUS_STOPS`, `FRAMEDRIVE_BUS_GTFS`, `FRAMEDRIVE_BUS_VEHICLES`, `FRAMEDRIVE_BUS_ARRIVALS` | Your stops and your transit agency's data, for [Buses](#buses). Empty stops: off. |
 | `FRAMEDRIVE_BUS_HOME`, `FRAMEDRIVE_BUS_WIDTH_KM`, `FRAMEDRIVE_BUS_THEME`, `FRAMEDRIVE_BUS_STREETS` | Optional: where the bus map is centred, how many kilometres wide it is (8), `dark` or `light`, and `off` for no streets. |
 | `FRAMEDRIVE_WEATHER_PLACE`, `FRAMEDRIVE_WEATHER_NAME` | Your town's `latitude,longitude` and its name, for [Weather](#weather). Empty: off. |

@@ -48,6 +48,7 @@ import sources
 import traffic
 import transit
 import tvart
+import videos
 import weather
 
 try:
@@ -450,7 +451,7 @@ def source_error(exc):
 def tell_the_tv(response):
     """Anything that changes the library is a reason to look at the TV now."""
     if (request.method == "POST" and response.status_code < 400
-            and not request.path.startswith(("/api/tv/", "/api/thermostat"))):
+            and not request.path.startswith(("/api/tv/", "/api/thermostat", "/api/videos"))):
         tvart.TELEVISION.kick()
     return response
 
@@ -504,6 +505,7 @@ def state():
         buses=buses.ENABLED,
         weather=weather.ENABLED,
         thermostat=ecobee.ENABLED,
+        videos=videos.ENABLED,
         traffic=traffic.TRAFFIC.state(),
         planes=planes.PLANES.state(),
         alerts=[{"name": a["name"], "colour": a["colour"]} for a in weather.alerts()],
@@ -905,6 +907,60 @@ def places_map():
 @app.errorhandler(places.PlaceError)
 def place_refused(exc):
     return jsonify(error=str(exc)), 400
+
+
+@app.get("/api/videos")
+def videos_home():
+    """The video library's channels, and the videos stopped part way through."""
+    return jsonify(videos.channels())
+
+
+@app.get("/api/videos/<int:channel_id>")
+def videos_channel(channel_id):
+    """One channel: its videos in the order a parent chose, and its playlists."""
+    return jsonify(videos.channel_videos(channel_id))
+
+
+@app.post("/api/videos/<int:channel_id>/<video_id>/stopped")
+def videos_stopped(channel_id, video_id):
+    """Where a video was stopped (or reached the end), to carry on from there."""
+    body = request.get_json(silent=True) or {}
+    try:
+        videos.stopped_at(channel_id, video_id, body.get("at", 0), body.get("length", 0))
+    except (TypeError, ValueError):
+        return jsonify(error="Expected at and length in seconds"), 400
+    return jsonify(ok=True)
+
+
+@app.post("/api/videos/<int:channel_id>/<video_id>/watched")
+def videos_watched(channel_id, video_id):
+    """Tell the library a video was watched to the end (or is to be watched again)."""
+    videos.set_watched(channel_id, video_id, (request.get_json(silent=True) or {}).get("watched", True) is not False)
+    return jsonify(ok=True)
+
+
+@app.post("/api/videos/playing")
+def videos_playing():
+    """The TV's copy of the page says a video is playing: someone is watching,
+    so the TV does not go back to Art Mode for want of a press of the remote."""
+    if from_this_pi():
+        tvart.TELEVISION.playing()
+    return jsonify(ok=True)
+
+
+@app.get("/videos/<kind>/<video_id>.<ext>")
+def videos_file(kind, video_id, ext):
+    """A video or its picture, passed on from the library as it arrives."""
+    if (kind, ext) not in (("file", "mp4"), ("picture", "jpg")):
+        return jsonify(error="Not found"), 404
+    status, headers, chunks = videos.stream(kind, video_id, request.headers.get("Range"))
+    headers["Cache-Control"] = "max-age=86400" if kind == "picture" else "no-store"
+    return Response(chunks, status=status, headers=headers, direct_passthrough=True)
+
+
+@app.errorhandler(videos.VideoError)
+def video_refused(exc):
+    return jsonify(error=str(exc)), 502
 
 
 @app.get("/api/health")
